@@ -45,8 +45,8 @@ logger = logging.getLogger(__name__)
 # comfortably outlasts an API restart or a model reload.
 MAX_ATTEMPTS = 5
 
-# Backoff: 10s, 20s, 40s, 80s, 160s (plus jitter), capped.
-_BACKOFF_BASE_SECONDS = 10
+# Backoff: 30s, 60s, 120s, 240s, capped at 300s (plus jitter).
+_BACKOFF_BASE_SECONDS = 30
 _BACKOFF_CAP_SECONDS = 300
 
 # A row claimed by a worker that then died would sit in `processing` forever.

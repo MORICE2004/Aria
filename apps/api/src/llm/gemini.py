@@ -35,6 +35,8 @@ class GeminiProvider(LLMProvider):
         Gemini's role names differ from ours: the assistant is called
         "model". The system prompt goes in config.system_instruction.
         """
+        import asyncio
+
         contents = [
             {
                 "role": "model" if m.role == "assistant" else "user",
@@ -42,30 +44,58 @@ class GeminiProvider(LLMProvider):
             }
             for m in messages
         ]
-        stream = await self._client.aio.models.generate_content_stream(
-            model=self._model,
-            contents=contents,
-            config={
-                "system_instruction": system,
-                "max_output_tokens": MAX_TOKENS,
-            },
-        )
-        usage = None
-        async for chunk in stream:
-            if chunk.text:
-                yield chunk.text
-            if chunk.usage_metadata:
-                usage = chunk.usage_metadata
-        if usage:
-            self.last_usage = Usage(
-                input_tokens=usage.prompt_token_count or 0,
-                output_tokens=usage.candidates_token_count or 0,
-            )
-            logger.info(
-                "Gemini call: %s input tokens, %s output tokens",
-                usage.prompt_token_count,
-                usage.candidates_token_count,
-            )
+        models_to_try = [self._model]
+        for candidate in (
+            "gemini-flash-lite-latest",
+            "gemini-2.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-2.0-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3.7-flash",
+            "gemini-flash-latest",
+        ):
+            if candidate not in models_to_try:
+                models_to_try.append(candidate)
+
+        last_exc = None
+        for current_model in models_to_try:
+            chunks = []
+            usage = None
+            try:
+                stream = await self._client.aio.models.generate_content_stream(
+                    model=current_model,
+                    contents=contents,
+                    config={
+                        "system_instruction": system,
+                        "max_output_tokens": MAX_TOKENS,
+                    },
+                )
+                async for chunk in stream:
+                    if chunk.text:
+                        chunks.append(chunk.text)
+                    if chunk.usage_metadata:
+                        usage = chunk.usage_metadata
+
+                if usage:
+                    self.last_usage = Usage(
+                        input_tokens=usage.prompt_token_count or 0,
+                        output_tokens=usage.candidates_token_count or 0,
+                    )
+                for c in chunks:
+                    yield c
+                return
+            except Exception as exc:
+                last_exc = exc
+                err_str = str(exc)
+                if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "quota" in err_str.lower():
+                    logger.warning("Gemini 429/quota on %s, trying next model...", current_model)
+                    continue
+                logger.warning("Gemini error on %s: %s, trying next model...", current_model, exc)
+                continue
+
+        if last_exc:
+            raise last_exc
+        raise RuntimeError("All Gemini models failed to respond")
 
     async def transcribe_audio(
         self, audio_bytes: bytes, mime_type: str = "audio/ogg"
@@ -79,8 +109,31 @@ class GeminiProvider(LLMProvider):
             "Accurately preserve whatever language is spoken (e.g. Swahili, Sheng, English, or code-mixed). "
             "Return ONLY the transcribed text, with no extra commentary or quotes."
         )
-        response = await self._client.aio.models.generate_content(
-            model=self._model,
-            contents=[part, prompt],
-        )
-        return (response.text or "").strip()
+
+        models_to_try = [self._model]
+        for candidate in (
+            "gemini-flash-lite-latest",
+            "gemini-2.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-2.0-flash",
+            "gemini-flash-latest",
+        ):
+            if candidate not in models_to_try:
+                models_to_try.append(candidate)
+
+        last_exc = None
+        for current_model in models_to_try:
+            try:
+                response = await self._client.aio.models.generate_content(
+                    model=current_model,
+                    contents=[part, prompt],
+                )
+                return (response.text or "").strip()
+            except Exception as exc:
+                last_exc = exc
+                logger.warning("Gemini audio transcription failed on %s: %s", current_model, exc)
+                continue
+
+        if last_exc:
+            raise last_exc
+        return ""

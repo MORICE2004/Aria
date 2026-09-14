@@ -46,6 +46,9 @@ async def process_inbound(
 def _describe(observation: Observation) -> str:
     """One-line summary stored on the queue row, for the activity dashboard."""
     parts = [f"mode={observation.mode.value}"]
+    if observation.opportunity_verdict is not None and not observation.opportunity_verdict.should_send:
+        parts.append(f"action={observation.opportunity_verdict.action.value}")
+        parts.append("silence=yes")
     if observation.classification is not None:
         parts.append(f"intent={observation.classification.intent}")
         if observation.classification.sensitive:

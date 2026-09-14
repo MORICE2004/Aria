@@ -169,6 +169,10 @@ async function start() {
         }
       }
 
+      if (!body && msg.message?.stickerMessage) {
+        body = "[Sticker]";
+      }
+
       if (!body && !audioBase64) continue; // reactions, unhandled media, etc.
 
       // fromMe = MORICE's own outgoing message. Worth forwarding: it is how

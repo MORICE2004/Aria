@@ -143,12 +143,32 @@ async def send_message(
             command_reply(), media_type="text/plain; charset=utf-8"
         )
 
+    corr_id = f"corr_chat_{conversation_id}"
+    from src.core.events import AriaEventType, emit_event
+
+    emit_event(
+        AriaEventType.MESSAGE_RECEIVED,
+        source="CHAT",
+        summary=f"User directive: '{body.content[:50]}...'",
+        status="active",
+        correlation_id=corr_id,
+        payload={"conversation_id": conversation_id, "preview": body.content[:60]},
+    )
+
     # RAG: fetch memories relevant to this message and give them to the model.
     # Only well-matching hits are included — irrelevant context hurts quality.
     hits = await memory.search(session, body.content, k=4)
     relevant = [h for h in hits if h.score >= 0.55]
     system_prompt = SYSTEM_PROMPT
     if relevant:
+        emit_event(
+            AriaEventType.MEMORY_RETRIEVED,
+            source="MEMORY",
+            summary=f"Context retrieved: {len(relevant)} relevant memory item(s)",
+            status="info",
+            correlation_id=corr_id,
+            payload={"hits": len(relevant)},
+        )
         memory_block = "\n\n".join(
             f"[{h.kind}: {h.title}]\n{h.content}" for h in relevant
         )
@@ -172,6 +192,13 @@ async def send_message(
     # Conversation is CONVERSE-class work: local by default (free and private),
     # cloud if CONVERSE_LOCAL=false.
     routed = model_router.resolve(TaskClass.CONVERSE, session)
+    emit_event(
+        AriaEventType.ARIA_THINKING,
+        source="ARIA",
+        summary="Generating response",
+        status="active",
+        correlation_id=corr_id,
+    )
 
     async def stream():
         """Yield chunks to the browser; persist the full reply at the end."""
@@ -183,6 +210,13 @@ async def send_message(
                 parts.append(chunk)
                 yield chunk
         finally:
+            emit_event(
+                AriaEventType.RESPONSE_GENERATED,
+                source="ARIA",
+                summary="Chat response completed",
+                status="success",
+                correlation_id=corr_id,
+            )
             # Runs even if the client disconnects mid-stream. The request's
             # session may be closed by then, so persist with a fresh one.
             if parts:

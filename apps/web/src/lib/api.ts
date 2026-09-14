@@ -239,6 +239,40 @@ export type WaActivity = {
   }[];
 };
 
+export type AriaLiveEvent = {
+  id: string;
+  timestamp: string;
+  type: string;
+  source: string;
+  status: "info" | "active" | "success" | "warning" | "error";
+  summary: string;
+  correlation_id: string | null;
+  payload: Record<string, unknown>;
+};
+
+export type JarvisExplanation = {
+  identifier: string;
+  contact_name: string;
+  contact_handle: string;
+  relationship: string;
+  topic: string;
+  detected_tone: string;
+  language: string;
+  predicted_action: string;
+  confidence: number;
+  risk_level: string;
+  autonomy_mode: string;
+  final_result: string;
+  timeline: {
+    id: string;
+    time: string;
+    type: string;
+    source: string;
+    status: string;
+    summary: string;
+  }[];
+};
+
 export type WaAutonomousResponse = {
   id: string;
   contact_id: string;
@@ -598,6 +632,125 @@ export const api = {
       "/communication/inbox",
     ),
 
+  // Tactical HUD & Jarvis APIs
+  getLearningReport: () =>
+    request<{
+      status: string;
+      period: string;
+      total_learning_events: number;
+      edits_analyzed: number;
+      autonomous_approvals: number;
+      empirical_observations: number;
+      top_habits: { habit: string; probability: number; trend: number }[];
+      top_negative_preferences: { directive: string; scope: string; weight: number }[];
+      negative_preferences: { directive: string; scope: string; weight: number }[];
+      recent_transformations: { kind: string; draft: string; final: string; note: string }[];
+      summary: string;
+    }>("/whatsapp/jarvis/learning-report"),
+
+  getSelfAudit: () =>
+    request<{
+      status: string;
+      communication_confidence: number;
+      behavior_confidence: number;
+      overall_health: string;
+      personality_drift: {
+        overall_drift_score: number;
+        has_critical_drift: boolean;
+        signals: { metric: string; score: number; drifting: boolean; detail: string }[];
+        recommendation: string;
+      };
+      benchmark_fidelity: {
+        total_scenarios: number;
+        overall_behavioral_fidelity: number;
+        mean_response_decision: number;
+        mean_action_match: number;
+      };
+      autonomy_readiness: { contact: string; reliability: number; ready: boolean; risk: string }[];
+      top_habits: { habit: string; probability: number; confidence: number }[];
+      top_negative_preferences: { directive: string; scope: string; weight: number }[];
+      recent_divergence_sample_size: number;
+      mean_divergence_score: number;
+    }>("/whatsapp/jarvis/self-audit"),
+
+  sendJarvisCommand: (command: string, contact_id?: string | null) =>
+    request<{
+      recognized: boolean;
+      command_type: string;
+      action_taken: string;
+      target_scope: string;
+      applied_rule: string;
+      detail: string;
+    }>("/whatsapp/jarvis/command", {
+      method: "POST",
+      body: JSON.stringify({ command, contact_id: contact_id ?? null }),
+    }),
+
+  getDailySummary: () =>
+    request<{
+      date: string;
+      inbound_count: number;
+      outbound_count: number;
+      autonomous_count: number;
+      active_open_loops_count: number;
+      summary: string;
+    }>("/whatsapp/jarvis/daily-summary"),
+
+  getAttentionNeeded: () =>
+    request<{
+      total_items_needing_attention: number;
+      pending_drafts_count: number;
+      stuck_conversations_count: number;
+      divergence_alerts_count: number;
+      items: {
+        category: string;
+        title: string;
+        urgency: string;
+        details: string;
+        contact_id?: string;
+        draft_id?: string;
+        confidence?: number;
+        draft_text?: string;
+      }[];
+    }>("/whatsapp/jarvis/attention-needed"),
+
+  getWaStatus: () =>
+    request<{
+      status: string;
+      phone_number?: string;
+      mode?: string;
+      autonomy_mode?: string;
+      emergency_stop?: boolean;
+      paused?: boolean;
+      connected?: boolean;
+    }>("/whatsapp/status"),
+
+  getWaContacts: () =>
+    request<WaContact[]>("/whatsapp/contacts"),
+
+  getCostsSummary: () =>
+    request<{
+      total_cost_usd?: number;
+      today_cost_usd?: number;
+      tokens_total?: number;
+      tokens_today?: number;
+      models?: Record<string, { calls: number; input_tokens: number; output_tokens: number; estimated_cost_usd: number }>;
+    }>("/costs"),
+
+  getTelegramStatus: () =>
+    request<{ configured: boolean; webhook_secret_configured: boolean }>("/telegram/status"),
+  setTelegramWebhook: (webhook_url: string) =>
+    request<{ ok: boolean; result?: boolean; description?: string }>(
+      `/telegram/set-webhook?webhook_url=${encodeURIComponent(webhook_url)}`,
+      { method: "POST" },
+    ),
+  getInstagramStatus: () =>
+    request<{
+      configured: boolean;
+      account_id: string | null;
+      verify_token_configured: boolean;
+    }>("/instagram/status"),
+
   listTopics: () => request<LearningTopic[]>("/learning/topics"),
   addTopic: (name: string) =>
     request<LearningTopic>("/learning/topics", {
@@ -740,5 +893,37 @@ export const api = {
       if (done) break;
       onChunk(decoder.decode(value, { stream: true }));
     }
+  },
+
+  getRecentEvents: (limit = 50, correlationId?: string) =>
+    request<AriaLiveEvent[]>(
+      `/events/recent?limit=${limit}${correlationId ? `&correlation_id=${encodeURIComponent(correlationId)}` : ""}`
+    ),
+
+  getJarvisExplanation: (identifier: string) =>
+    request<JarvisExplanation>(`/events/explanation/${encodeURIComponent(identifier)}`),
+
+  subscribeEvents: (
+    onEvent: (evt: AriaLiveEvent) => void,
+    onError?: (err: Event) => void
+  ): (() => void) => {
+    if (typeof window === "undefined" || !("EventSource" in window)) {
+      return () => {};
+    }
+    const es = new EventSource(`${API_URL}/events`);
+    es.onmessage = (e) => {
+      try {
+        const data = JSON.parse(e.data) as AriaLiveEvent;
+        onEvent(data);
+      } catch (err) {
+        console.warn("Failed to parse SSE event data:", err);
+      }
+    };
+    if (onError) {
+      es.onerror = onError;
+    }
+    return () => {
+      es.close();
+    };
   },
 };

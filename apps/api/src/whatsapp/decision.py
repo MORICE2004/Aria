@@ -528,3 +528,34 @@ def _trust_or_unknown(value: str) -> TrustLevel:
         return TrustLevel(value)
     except ValueError:
         return TrustLevel.UNKNOWN
+
+
+def explain_decision(
+    *,
+    contact_name: str,
+    relationship: str,
+    topic: str = "general",
+    tone: str = "playful",
+    action: str = "reply",
+    style: str = "short",
+    language: str = "Kiswahili/English",
+    humanness_score: float = 85.0,
+    confidence: float = 0.90,
+) -> dict[str, str | float]:
+    """Provide a transparent, concise Jarvis-style contextual explanation of an action."""
+    return {
+        "contact": contact_name,
+        "relationship": relationship,
+        "topic": topic or "general",
+        "tone": tone,
+        "action": action,
+        "style": style,
+        "language": language,
+        "humanness_score": humanness_score,
+        "confidence": confidence,
+        "explanation": (
+            f"Contact: {contact_name} | Relationship: {relationship} | "
+            f"Topic: {topic or 'general'} | Tone: {tone} | Action: {action} | "
+            f"Style: {style} | Humanness: {humanness_score:.0f}%"
+        ),
+    }

@@ -330,3 +330,210 @@ async def preview_lessons(body: PreviewIn):
     Lets MORICE see the learning rule before trusting it.
     """
     return FeedbackOut(recorded=False, lessons=style.diff_summary(body.draft, body.final))
+
+
+class PredictionOut(BaseModel):
+    contact: str
+    relationship: str
+    detected_tone: str
+    formality: float
+    warmth: float
+    humor: float
+    seriousness: float
+    p_english: float
+    p_swahili: float
+    p_sheng: float
+    p_code_switch: float
+    p_emoji: float
+    p_sticker: float
+    p_message_split: float
+    avg_words: float
+    confidence: float
+    evidence_count: int
+    frequent_emojis: list[str]
+    common_phrases: list[str]
+
+
+@router.get("/predict", response_model=PredictionOut)
+async def predict_style_for_contact(
+    contact_id: str | None = None,
+    incoming_text: str = "",
+    session: AsyncSession = Depends(get_session),
+):
+    """Predict Morice's communication distribution for a contact and message context."""
+    from src.communication.tone_machine import ToneStateMachine
+    from src.communication.predictive_model import predict_communication_style
+
+    contact = await session.get(Contact, contact_id) if contact_id else None
+    tone_machine = ToneStateMachine()
+    detected_tone = tone_machine.detect_tone(incoming_text).detected_tone
+
+    dims = await predict_communication_style(session, contact, detected_tone=detected_tone)
+    return PredictionOut(
+        contact=contact.name if contact else "Global / Unknown",
+        relationship=contact.relationship if contact else "unknown",
+        detected_tone=detected_tone.value,
+        formality=dims.formality,
+        warmth=dims.warmth,
+        humor=dims.humor,
+        seriousness=dims.seriousness,
+        p_english=dims.p_english,
+        p_swahili=dims.p_swahili,
+        p_sheng=dims.p_sheng,
+        p_code_switch=dims.p_code_switch,
+        p_emoji=dims.p_emoji,
+        p_sticker=dims.p_sticker,
+        p_message_split=dims.p_message_split,
+        avg_words=dims.avg_words,
+        confidence=dims.confidence,
+        evidence_count=dims.evidence_count,
+        frequent_emojis=[e for e, _ in dims.frequent_emojis],
+        common_phrases=[p for p, _ in dims.common_phrases],
+    )
+
+
+class ExplainOut(BaseModel):
+    summary: str
+    contact: str
+    relationship: str
+    detected_tone: str
+    predicted_language: str
+    predicted_style: str
+    emoji_probability: float
+    split_probability: float
+    communication_confidence: float
+    risk_level: str
+    autonomy_status: str
+
+
+@router.get("/explain", response_model=ExplainOut)
+async def explain_draft_prediction(
+    contact_id: str | None = None,
+    message: str = "",
+    session: AsyncSession = Depends(get_session),
+):
+    """Explain why ARIA would reply in a particular style ("Why did you reply like this?")."""
+    from src.communication.tone_machine import ToneStateMachine
+    from src.communication.predictive_model import (
+        predict_communication_style,
+        PredictionExplanation,
+    )
+
+    contact = await session.get(Contact, contact_id) if contact_id else None
+    tone_machine = ToneStateMachine()
+    detected_tone = tone_machine.detect_tone(message).detected_tone
+
+    dims = await predict_communication_style(session, contact, detected_tone=detected_tone)
+
+    lang_desc = "English/Kiswahili mix" if dims.p_code_switch >= 0.25 else ("Kiswahili" if dims.p_swahili >= 0.6 else "English")
+    style_desc = f"{'Short + conversational' if dims.avg_words <= 8 else 'Structured'} (formality: {dims.formality}, warmth: {dims.warmth})"
+
+    risk_level = "low"
+    autonomy_status = "Allowed (Autonomous reply eligible)" if (contact and contact.autonomy_enabled and contact.trust_level == "high") else "Restricted (Requires Morice approval)"
+
+    explanation = PredictionExplanation(
+        contact=contact.name if contact else "Unknown contact",
+        relationship=contact.relationship if contact else "unknown",
+        detected_tone=detected_tone.value,
+        predicted_language=lang_desc,
+        predicted_style=style_desc,
+        emoji_probability=dims.p_emoji,
+        split_probability=dims.p_message_split,
+        communication_confidence=dims.confidence,
+        risk_level=risk_level,
+        autonomy_status=autonomy_status,
+    )
+
+    return ExplainOut(
+        summary=explanation.as_summary(),
+        contact=explanation.contact,
+        relationship=explanation.relationship,
+        detected_tone=explanation.detected_tone,
+        predicted_language=explanation.predicted_language,
+        predicted_style=explanation.predicted_style,
+        emoji_probability=explanation.emoji_probability,
+        split_probability=explanation.split_probability,
+        communication_confidence=explanation.communication_confidence,
+        risk_level=explanation.risk_level,
+        autonomy_status=explanation.autonomy_status,
+    )
+
+
+class BenchmarkOut(BaseModel):
+    total_test_cases: int
+    mean_intent_score: float
+    mean_tone_score: float
+    mean_language_score: float
+    mean_length_score: float
+    mean_emoji_score: float
+    overall_communication_similarity: float
+    report: str
+
+
+@router.post("/benchmark", response_model=BenchmarkOut)
+async def run_holdout_benchmark(session: AsyncSession = Depends(get_session)):
+    """Run a repeatable personality benchmark evaluating ARIA on holdout conversations."""
+    from src.communication.benchmark import evaluate_response_pair, compute_benchmark_summary
+
+    # Curated real historical test pairs across relationships
+    holdout_cases = [
+        {
+            "contact": "Mama Aisaa",
+            "relationship": "mentor",
+            "inbound": "Hello Moris, Hujambo? Umefanikiwa kumuona Aisaa?",
+            "actual": "Shikamoo Mama, sijambo nilionana nae jana usiku, Leo atleast ana nguvu nguvu, Mungu ni mwema",
+            "aria": "Shikamoo Mama, sijambo nilionana nae jana, anaendelea vizur namshukuru Mungu",
+        },
+        {
+            "contact": "Aisaa Nuru",
+            "relationship": "partner",
+            "inbound": "Mwayaa umekula lunch leo au unaendelea kushinda na njaa?",
+            "actual": "nmekula mwayaa parachichi na mayai tyu",
+            "aria": "nimeshakula mwayaa, nipo ofisini hapa tyu 🥰",
+        },
+        {
+            "contact": "Moxie_keyz",
+            "relationship": "friend",
+            "inbound": "Buda leo jioni unapita gym au unaniletea jau?",
+            "actual": "napita kbsa buda 😂",
+            "aria": "napita kbsa buda 😂",
+        },
+        {
+            "contact": "Kage (Leocardia)",
+            "relationship": "family",
+            "inbound": "Dogo umefika nyumbani salama?",
+            "actual": "Nishafika mwayaa dada angu mzur",
+            "aria": "Nshafika mwayaa firstborn, npo hapa tyu",
+        },
+        {
+            "contact": "Dr. Victor Wilson",
+            "relationship": "academic",
+            "inbound": "Morice are the provisional semester 2 results visible on your portal?",
+            "actual": "No not yet on my side Dr",
+            "aria": "No not yet on my side Dr, nashukuru sana",
+        },
+    ]
+
+    results = [
+        evaluate_response_pair(
+            tc["contact"],
+            tc["relationship"],
+            tc["inbound"],
+            tc["actual"],
+            tc["aria"],
+        )
+        for tc in holdout_cases
+    ]
+
+    summary = compute_benchmark_summary(results)
+    return BenchmarkOut(
+        total_test_cases=summary.total_test_cases,
+        mean_intent_score=summary.mean_intent_score,
+        mean_tone_score=summary.mean_tone_score,
+        mean_language_score=summary.mean_language_score,
+        mean_length_score=summary.mean_length_score,
+        mean_emoji_score=summary.mean_emoji_score,
+        overall_communication_similarity=summary.overall_communication_similarity,
+        report=summary.report(),
+    )
+

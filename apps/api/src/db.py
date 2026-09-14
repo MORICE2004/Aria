@@ -27,21 +27,22 @@ engine = create_async_engine(get_settings().database_url, echo=False)
 SessionMaker = async_sessionmaker(engine, expire_on_commit=False)
 
 
+def _sync_sqlite_columns(connection) -> None:
+    """Ensure newly added columns on existing SQLite tables are created."""
+    from sqlalchemy import text
+    for table_name, table in Base.metadata.tables.items():
+        res = connection.execute(text(f"PRAGMA table_info({table_name})"))
+        existing_cols = {row[1] for row in res.fetchall()}
+        if not existing_cols:
+            continue
+        for col in table.columns:
+            if col.name not in existing_cols:
+                col_type = col.type.compile(connection.dialect)
+                connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col.name} {col_type}"))
+
+
 async def init_db() -> None:
-    """Bring the database schema up to date.
-
-    On PostgreSQL this runs Alembic migrations. `create_all` used to do this
-    job and was a proven liability: it creates missing TABLES but never alters
-    existing ones, so a new column on an existing table was invisible to it.
-    The app started fine and then returned 500 on the first query selecting
-    that column — which is exactly what happened live when the autonomy engine
-    added `paused` to `autonomy_state`, while the test suite stayed green
-    because SQLite builds every table from scratch.
-
-    SQLite (tests only) still uses `create_all`: the suite creates a fresh
-    in-memory database per test, so there is nothing to migrate, and running
-    migrations would make every test slower to solve a problem it cannot have.
-    """
+    """Bring the database schema up to date."""
     from sqlalchemy import text
 
     from src import models  # noqa: F401  (import registers the tables on Base)
@@ -49,6 +50,7 @@ async def init_db() -> None:
     if engine.dialect.name != "postgresql":
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(_sync_sqlite_columns)
         return
 
     async with engine.begin() as conn:

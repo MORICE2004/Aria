@@ -54,3 +54,5 @@ backups/
 *.db-journal
 *.db-wal
 *.bak
+cloudflared.exe
+scratch/

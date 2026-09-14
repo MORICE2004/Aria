@@ -101,6 +101,19 @@ class Settings(BaseSettings):
     n8n_webhook_url: str = ""
     webhook_secret: str = ""
 
+    # --- Telegram Channel ---
+    telegram_bot_token: str = ""
+    telegram_webhook_secret: str = ""
+
+    # --- Instagram Channel (Meta Graph API) ---
+    instagram_access_token: str = ""
+    instagram_verify_token: str = ""
+    instagram_account_id: str = ""
+
+    # --- Email Auto-Ingest ---
+    email_auto_ingest_enabled: bool = False
+    email_poll_interval_seconds: float = 120.0
+
     # --- CORS & Production Networking ---
     # Comma-separated list of allowed origins (e.g. "https://aria.yourdomain.com,https://aria.vercel.app")
     cors_origins: str = ""

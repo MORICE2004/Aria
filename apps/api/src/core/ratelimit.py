@@ -117,10 +117,14 @@ ingest_limiter = RateLimiter(limit=300, window_seconds=60)
 def client_key(request) -> str:
     """Identify the caller for limiting purposes.
 
-    Uses the socket address only. Forwarded headers are deliberately ignored:
-    they are attacker-controlled, and trusting them would let anyone reset
-    their own limit by inventing an X-Forwarded-For. If ARIA is ever put
-    behind a real reverse proxy, this needs revisiting with an explicit list
-    of trusted proxies.
+    If behind Cloudflare or a reverse proxy, extracts the client IP from
+    CF-Connecting-IP or X-Forwarded-For, falling back to request.client.host.
     """
+    if hasattr(request, "headers"):
+        cf_ip = request.headers.get("cf-connecting-ip")
+        if cf_ip:
+            return cf_ip.strip()
+        xfwd = request.headers.get("x-forwarded-for")
+        if xfwd:
+            return xfwd.split(",")[0].strip()
     return request.client.host if request.client else "unknown"

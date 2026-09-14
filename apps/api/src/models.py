@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime, timezone
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator
 
@@ -719,3 +719,169 @@ class AuditEvent(Base):
     event: Mapped[str] = mapped_column(String(30))  # submitted|approved|rejected|executed|failed
     detail: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+# ============================================================================
+# Human Conversation Intelligence Models
+# ============================================================================
+
+
+class ConversationState(Base):
+    """Tracks continuous conversation state, momentum, and active topic per contact."""
+
+    __tablename__ = "conversation_states"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    contact_id: Mapped[str] = mapped_column(String(36), ForeignKey("contacts.id"), unique=True, index=True)
+    current_topic: Mapped[str] = mapped_column(String(120), default="")
+    previous_topics: Mapped[list] = mapped_column(JSON, default=list)
+    # momentum: starting | active | engaging | calm | ending | dormant | reopened
+    momentum: Mapped[str] = mapped_column(String(30), default="starting")
+    turn_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_speaker: Mapped[str] = mapped_column(String(20), default="contact")  # contact | morice
+    last_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    emotional_context: Mapped[str] = mapped_column(String(40), default="neutral")
+    context_notes: Mapped[str] = mapped_column(Text, default="")
+    recent_unanswered_questions: Mapped[list] = mapped_column(JSON, default=list)
+    shared_topics: Mapped[list] = mapped_column(JSON, default=list)
+    promises: Mapped[list] = mapped_column(JSON, default=list)
+    planned_events: Mapped[list] = mapped_column(JSON, default=list)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class OpenConversationLoop(Base):
+    """An open conversation thread, upcoming event, promise, or follow-up opportunity."""
+
+    __tablename__ = "open_conversation_loops"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    contact_id: Mapped[str] = mapped_column(String(36), ForeignKey("contacts.id"), index=True)
+    topic: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str] = mapped_column(Text)
+    trigger_context: Mapped[str] = mapped_column(Text, default="")
+    # status: open | followed_up | resolved | expired
+    status: Mapped[str] = mapped_column(String(30), default="open", index=True)
+    expected_followup_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PersonalTaste(Base):
+    """Observable preferences, passions, topics, and projects of Morice."""
+
+    __tablename__ = "personal_tastes"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    # category: topic | project | interest | habit | food | humor | dislike
+    category: Mapped[str] = mapped_column(String(40), index=True)
+    item: Mapped[str] = mapped_column(String(120), index=True)
+    # affinity: -1.0 (strong dislike) to +1.0 (strong passion/love)
+    affinity: Mapped[float] = mapped_column(Float, default=0.5)
+    evidence_count: Mapped[int] = mapped_column(Integer, default=1)
+    positive_evidence: Mapped[int] = mapped_column(Integer, default=1)
+    negative_evidence: Mapped[int] = mapped_column(Integer, default=0)
+    confidence: Mapped[float] = mapped_column(Float, default=0.5)
+    scope: Mapped[str] = mapped_column(String(60), default="global")
+    source: Mapped[str] = mapped_column(String(40), default="observed")
+    context_notes: Mapped[str] = mapped_column(Text, default="")
+    last_observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class ShadowEvaluation(Base):
+    """Comparison of ARIA's autonomous candidate against Morice's actual reply."""
+
+    __tablename__ = "shadow_evaluations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    contact_id: Mapped[str] = mapped_column(String(36), ForeignKey("contacts.id"), index=True)
+    inbound_message_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    predicted_action: Mapped[str] = mapped_column(String(40))  # reply | react | silence | etc
+    actual_action: Mapped[str] = mapped_column(String(40), default="")
+    candidate_reply: Mapped[str] = mapped_column(Text, default="")
+    actual_user_reply: Mapped[str] = mapped_column(Text, default="")
+    divergence_score: Mapped[float] = mapped_column(Float, default=0.0)
+    action_divergence: Mapped[float] = mapped_column(Float, default=0.0)
+    style_divergence: Mapped[float] = mapped_column(Float, default=0.0)
+    language_divergence: Mapped[float] = mapped_column(Float, default=0.0)
+    topic_divergence: Mapped[float] = mapped_column(Float, default=0.0)
+    tone_divergence: Mapped[float] = mapped_column(Float, default=0.0)
+    code_switch_divergence: Mapped[float] = mapped_column(Float, default=0.0)
+    length_divergence: Mapped[float] = mapped_column(Float, default=0.0)
+    emoji_divergence: Mapped[float] = mapped_column(Float, default=0.0)
+    question_divergence: Mapped[float] = mapped_column(Float, default=0.0)
+    structure_divergence: Mapped[float] = mapped_column(Float, default=0.0)
+    counterfactual_learning_applied: Mapped[bool] = mapped_column(Boolean, default=False)
+    divergence_reasons: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class PersonalityVersion(Base):
+    """Versioning record of Morice's communication and behavioral model."""
+
+    __tablename__ = "personality_versions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    version: Mapped[str] = mapped_column(String(30), unique=True)
+    changes_summary: Mapped[str] = mapped_column(Text)
+    benchmark_score: Mapped[float] = mapped_column(Float, default=0.0)
+    evidence_count: Mapped[int] = mapped_column(Integer, default=0)
+    source: Mapped[str] = mapped_column(String(40), default="automated")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    state_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class BehavioralObservation(Base):
+    """Granular observation of a specific human behavior executed by Morice."""
+
+    __tablename__ = "behavioral_observations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    contact_id: Mapped[str] = mapped_column(String(36), ForeignKey("contacts.id"), index=True)
+    message_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    action_type: Mapped[str] = mapped_column(String(40), index=True)  # reply | react | silence | ask | follow_up | etc
+    intent: Mapped[str] = mapped_column(String(60), default="")
+    response_time_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    question_present: Mapped[bool] = mapped_column(Boolean, default=False)
+    topic_shifted: Mapped[bool] = mapped_column(Boolean, default=False)
+    split_count: Mapped[int] = mapped_column(Integer, default=1)
+    emoji_count: Mapped[int] = mapped_column(Integer, default=0)
+    sticker_present: Mapped[bool] = mapped_column(Boolean, default=False)
+    language_used: Mapped[str] = mapped_column(String(40), default="auto")
+    context_topic: Mapped[str] = mapped_column(String(120), default="")
+    relationship: Mapped[str] = mapped_column(String(40), default="unknown")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class NegativePreference(Base):
+    """Explicit or learned negative constraint (what Morice does NOT like or do)."""
+
+    __tablename__ = "negative_preferences"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    category: Mapped[str] = mapped_column(String(40), index=True)  # tone | phrasing | question | emoji | language | timing | topic
+    directive: Mapped[str] = mapped_column(Text)  # e.g., "Too formal", "Don't ask a question here"
+    scope_type: Mapped[str] = mapped_column(String(40), default="global", index=True)  # global | relationship | contact | topic | situation
+    scope_value: Mapped[str] = mapped_column(String(120), default="", index=True)
+    situation: Mapped[str] = mapped_column(String(120), default="")
+    contact_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("contacts.id"), nullable=True, index=True)
+    weight: Mapped[float] = mapped_column(Float, default=1.0)
+    source: Mapped[str] = mapped_column(String(40), default="user_correction")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class BehavioralHabit(Base):
+    """Tracks learned habit frequencies and recency weights across 20 discrete behaviors."""
+
+    __tablename__ = "behavioral_habits"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    habit_type: Mapped[str] = mapped_column(String(60), index=True)  # answer_immediately | delay | ignore | react | etc.
+    scope_type: Mapped[str] = mapped_column(String(40), default="global", index=True)  # global | relationship | contact | topic
+    scope_value: Mapped[str] = mapped_column(String(120), default="", index=True)
+    count: Mapped[int] = mapped_column(Integer, default=1)
+    recent_count: Mapped[int] = mapped_column(Integer, default=1)
+    recency_weight: Mapped[float] = mapped_column(Float, default=1.0)
+    confidence: Mapped[float] = mapped_column(Float, default=0.5)
+    last_observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

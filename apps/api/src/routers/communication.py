@@ -19,7 +19,7 @@ Platform = agent.PLATFORM_HINTS.keys()
 
 
 class DraftIn(BaseModel):
-    platform: str = Field(pattern="^(whatsapp|instagram|linkedin|email)$")
+    platform: str = Field(pattern="^(whatsapp|instagram|telegram|linkedin|email)$")
     conversation: str = Field(min_length=1, max_length=50_000)
     instructions: str = Field(default="", max_length=2_000)
 

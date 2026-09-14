@@ -26,6 +26,7 @@ from src.routers import (
     connect,
     costs,
     documents,
+    events,
     health,
     jobs,
     learning,
@@ -36,8 +37,10 @@ from src.routers import (
     research,
     style,
     tasks,
+    telegram,
     webhooks,
     whatsapp,
+    instagram,
 )
 
 
@@ -73,9 +76,30 @@ async def lifespan(app: FastAPI):
         start_scheduler(interval_seconds=settings.proactive_interval_seconds)
         started.append(stop_scheduler)
 
+    if settings.email_auto_ingest_enabled:
+        from src.integrations.email_worker import start_email_worker, stop_email_worker
+
+        start_email_worker(poll_seconds=settings.email_poll_interval_seconds)
+        started.append(stop_email_worker)
+
+    from src.core.events import AriaEventType, emit_event
+
+    emit_event(
+        AriaEventType.SYSTEM_ONLINE,
+        source="SYSTEM",
+        summary="ARIA Core online and operational",
+        status="success",
+    )
+
     try:
         yield
     finally:
+        emit_event(
+            AriaEventType.SYSTEM_OFFLINE,
+            source="SYSTEM",
+            summary="ARIA Core shutting down",
+            status="warning",
+        )
         for stop in started:
             await stop()
 
@@ -96,12 +120,18 @@ async def rate_limit_middleware(request, call_next):
     from src.core.ratelimit import api_limiter, client_key, ingest_limiter
 
     path = request.url.path
-    if path.startswith("/auth/login") or path in ("/health", "/docs", "/openapi.json"):
+    if (
+        path.startswith("/auth/login")
+        or path in ("/health", "/docs", "/openapi.json")
+        or path.startswith("/events")
+        or path.startswith("/telegram/webhook")
+        or path.startswith("/instagram/webhook")
+    ):
         return await call_next(request)
 
     # Ingest gets its own budget: after an outage the bridge delivers a whole
     # spooled backlog at once, and that burst must not be mistaken for abuse.
-    limiter = ingest_limiter if path.startswith("/whatsapp/ingest") else api_limiter
+    limiter = ingest_limiter if (path.startswith("/whatsapp/ingest") or path.startswith("/telegram/webhook") or path.startswith("/instagram/webhook")) else api_limiter
     allowed, retry_after = limiter.check(client_key(request))
     if not allowed:
         return JSONResponse(
@@ -190,6 +220,8 @@ def create_app() -> FastAPI:
     # Public: exposes only a private-LAN address, so the phone can find ARIA
     # before the user has logged in.
     app.include_router(connect.router)
+    # Real-time event streaming for Tactical and Mobile HUD
+    app.include_router(events.router)
     # Protected: everything with personal data requires a valid token
     # (require_auth is a no-op while ARIA_PASSWORD is unset — dev mode).
     protected = [Depends(require_auth)]
@@ -211,6 +243,8 @@ def create_app() -> FastAPI:
     app.include_router(mcp.router, dependencies=protected)
     app.include_router(browser.router, dependencies=protected)
     app.include_router(webhooks.router)
+    app.include_router(telegram.router)
+    app.include_router(instagram.router)
     # Secret-authenticated, called by the local OpenClaw gateway — not JWT.
     app.include_router(whatsapp.ingest_router)
 

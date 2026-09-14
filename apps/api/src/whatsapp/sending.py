@@ -146,14 +146,17 @@ async def request_send(
     For anything else, the request sits in the approvals queue as it always
     has, waiting for a human.
     """
+    ch = contact.channel or "whatsapp"
+    target_action = f"{ch}.send"
     request = await gateway.submit(
         session,
-        agent="whatsapp",
-        action_type=ACTION_TYPE,
-        summary=summary or f"Send WhatsApp message to {contact.name}",
+        agent=ch,
+        action_type=target_action,
+        summary=summary or f"Send {ch.title()} message to {contact.name}",
         payload={
             "contact_id": contact.id,
             "handle": contact.handle,
+            "to": contact.handle,
             "body": body,
             "origin": origin,
             "autonomous_response_id": autonomous_response_id,
@@ -323,7 +326,18 @@ async def confirm_sent(
     )
     await session.commit()
 
+    from src.core.events import AriaEventType, emit_event
+    corr_id = f"corr_msg_{message.autonomous_response_id or message.id}"
+
     if ok:
+        emit_event(
+            AriaEventType.MESSAGE_SENT,
+            source="WHATSAPP",
+            summary=f"Message delivered to {message.handle}",
+            status="success",
+            correlation_id=corr_id,
+            payload={"outbound_id": message.id, "handle": message.handle, "preview": message.body[:60]},
+        )
         try:
             from src.routers.webhooks import dispatch_webhook
             dispatch_webhook("whatsapp.message_sent", {
@@ -334,6 +348,15 @@ async def confirm_sent(
             })
         except Exception:
             pass
+    else:
+        emit_event(
+            AriaEventType.MESSAGE_FAILED,
+            source="WHATSAPP",
+            summary=f"Message delivery failed to {message.handle}: {error[:60]}",
+            status="error",
+            correlation_id=corr_id,
+            payload={"outbound_id": message.id, "handle": message.handle, "error": error},
+        )
 
     return message
 

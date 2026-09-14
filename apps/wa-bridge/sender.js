@@ -171,12 +171,34 @@ async function deliverApproved(sock) {
       );
     } catch (err) {
       const error = err?.message || String(err);
-      // Report the failure rather than retrying blindly: ARIA owns the
-      // decision about whether a failed message should be tried again.
-      await post(cfg.confirmUrl, { id: message.id, ok: false, error });
-      console.error(`[sender] FAILED to ${message.handle}: ${error}`);
+      if (error.includes("Connection Closed") || error.includes("precondition") || error.includes("428")) {
+        await post(cfg.releaseUrl, { id: message.id, reason: "socket reconnecting" });
+        console.warn(`[sender] connection dropped while sending to ${message.handle}, released back to queue`);
+      } else {
+        await post(cfg.confirmUrl, { id: message.id, ok: false, error });
+        console.error(`[sender] FAILED to ${message.handle}: ${error}`);
+      }
     }
   }
+}
+
+let currentSock = null;
+let polling = false;
+
+function poll() {
+  if (polling) return;
+  polling = true;
+  const tick = async () => {
+    try {
+      if (currentSock) {
+        await deliverApproved(currentSock);
+      }
+    } catch (err) {
+      console.error(`[sender] poll failed: ${err?.message || err}`);
+    }
+    setTimeout(tick, POLL_MS);
+  };
+  tick();
 }
 
 async function start() {
@@ -206,14 +228,16 @@ async function start() {
     }
 
     if (connection === "open") {
+      currentSock = sock;
       qrFallback.clear();
       const me = sock.user?.id?.split(":")[0] || "unknown";
       console.log(`\n  Connected as +${me} - SENDER.`);
       console.log("  Delivers only messages ARIA has already approved.\n");
-      poll(sock);
+      poll();
     }
 
     if (connection === "close") {
+      currentSock = null;
       const status = lastDisconnect?.error?.output?.statusCode;
       if (status === DisconnectReason.loggedOut) {
         console.error("\n  Sender unlinked on the phone. Sending is now off.\n");
@@ -223,21 +247,6 @@ async function start() {
       setTimeout(start, 3000);
     }
   });
-}
-
-let polling = false;
-function poll(sock) {
-  if (polling) return;
-  polling = true;
-  const tick = async () => {
-    try {
-      await deliverApproved(sock);
-    } catch (err) {
-      console.error(`[sender] poll failed: ${err?.message || err}`);
-    }
-    setTimeout(tick, POLL_MS).unref?.();
-  };
-  tick();
 }
 
 if (DRY_RUN) {

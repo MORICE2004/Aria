@@ -55,7 +55,7 @@ Reply with ONLY a JSON object:
 }}
 
 Mark "sensitive" for money requests, loans, commitments, employment, contracts, legal issues, secrets, or serious relationship/emotional disputes.
-Do NOT mark normal casual greetings, friendly catchups, or everyday social chat as sensitive.
+Do NOT mark normal casual greetings, friendly catchups, banter, jokes, playful teasing (e.g. Swahili banter like 'shida nn', 'njaa', jokes about reply times), or everyday social chat as sensitive.
 """
 
 
@@ -90,6 +90,7 @@ class Observation:
     # Set when the decision was AUTO_SEND and the reply was queued for the
     # gateway. The send itself never happens in this module.
     autonomous_response_id: str | None = None
+    opportunity_verdict: "OpportunityVerdict | None" = None
 
 
 def parse_classification(text: str) -> Classification | None:
@@ -185,16 +186,173 @@ async def observe(
 
     mode, reason = await autonomy.resolve_for_contact(session, contact)
 
-    # Outbound messages (MORICE's own) trigger real-time style learning & insight extraction.
+    # Outbound messages (MORICE's own) trigger real-time style learning, state tracking, open loop resolution, behavioral observation & shadow evaluation.
     if direction == "out":
         try:
             from src.communication import learning as comm_learning
+            from src.communication import state as comm_state
+            from src.communication import open_loops as comm_loops
+            from src.communication import shadow as comm_shadow
+            from src.communication.code_switch import _SWAHILI_VOCAB
+            from src.models import MessageDraft, BehavioralObservation
+
+            await comm_state.record_message_state(
+                session, contact_id=contact.id, direction="out", body=body
+            )
+
+            active_loops = await comm_loops.get_active_open_loops(session, contact.id)
+            body_words = set(re.findall(r"\b\w+\b", body.lower()))
+            for loop in active_loops:
+                topic_words = set(re.findall(r"\b\w+\b", loop.topic.lower()))
+                if topic_words & body_words:
+                    await comm_loops.mark_loop_resolved(session, loop.id)
+
+            # Record empirical BehavioralObservation from Morice's manual action
+            has_question = "?" in body
+            emoji_count = sum(1 for c in body if ord(c) > 127)
+            is_laugh = bool(re.fullmatch(r"([😂🤣😅]|hahaha|lol|haha)+", body.lower().replace(" ", "")))
+            out_action = "react" if is_laugh else ("ask" if has_question else "reply")
+
+            obs_out = BehavioralObservation(
+                contact_id=contact.id,
+                action_type=out_action,
+                intent="outbound_personal",
+                question_present=has_question,
+                split_count=1,
+                emoji_count=emoji_count,
+                sticker_present=False,
+                language_used="swahili_mix" if any(t in _SWAHILI_VOCAB for t in body.lower().split()) else "english",
+                context_topic=active_loops[0].topic if active_loops else "",
+                relationship=getattr(contact, "relationship", "unknown") or "unknown",
+            )
+            session.add(obs_out)
+
+            stmt = (
+                select(MessageDraft)
+                .where(MessageDraft.contact_id == contact.id, MessageDraft.status == "pending")
+                .order_by(MessageDraft.created_at.desc())
+                .limit(1)
+            )
+            res = await session.execute(stmt)
+            pending_draft = res.scalar_one_or_none()
+            if pending_draft:
+                await comm_shadow.record_shadow_evaluation(
+                    session,
+                    contact_id=contact.id,
+                    inbound_message_id=None,
+                    predicted_action="reply",
+                    actual_action=out_action,
+                    candidate_reply=pending_draft.draft,
+                    actual_user_reply=body,
+                    context_topic=active_loops[0].topic if active_loops else "",
+                )
+                pending_draft.status = "edited"
+                pending_draft.final = body
+                pending_draft.decided_at = datetime.now(timezone.utc)
+                await session.commit()
+
             await comm_learning.refresh_from_messages(session, contact)
             recent = await recent_messages(session, contact.id, limit=10)
             await comm_learning.extract_chat_insights(session, model_router, contact, recent)
         except Exception as exc:
             logger.warning("Background learning from outbound message failed: %s", exc)
         return Observation(contact, message, mode, reason, None, None)
+
+    # Correlation ID tying all operational steps of this inbound message together
+    correlation_id = f"corr_msg_{message.id}"
+    from src.core.events import AriaEventType, emit_event
+
+    emit_event(
+        AriaEventType.MESSAGE_RECEIVED,
+        source="WHATSAPP",
+        summary=f"Inbound message from {contact.name or contact.handle}",
+        status="active",
+        correlation_id=correlation_id,
+        payload={"contact_name": contact.name or contact.handle, "handle": contact.handle, "preview": body[:60]},
+    )
+
+    # 1. Update conversational state & extract open loops
+    from src.communication import state as comm_state
+    from src.communication import open_loops as comm_loops
+    from src.communication import opportunity as comm_opp
+    from src.communication.opportunity import ConversationalAction
+    from src.communication.behavior_model import (
+        classify_conversation_intent,
+        estimate_behavioral_probabilities,
+        BehavioralIntent,
+        BehavioralStrategy,
+    )
+
+    try:
+        await comm_loops.extract_and_record_loop(session, contact_id=contact.id, message_text=body)
+        conv_state = await comm_state.record_message_state(
+            session, contact_id=contact.id, direction="in", body=body
+        )
+        active_loops = await comm_loops.get_active_open_loops(session, contact.id)
+    except Exception as exc:
+        logger.warning("Failed to record conversational state/loops: %s", exc)
+        conv_state = None
+        active_loops = []
+
+    topic_name = conv_state.current_topic if conv_state and conv_state.current_topic else "General"
+    emit_event(
+        AriaEventType.CONTEXT_RETRIEVED,
+        source="MEMORY",
+        summary=f"Context retrieved: topic '{topic_name}' ({len(active_loops)} active loop(s))",
+        status="info",
+        correlation_id=correlation_id,
+        payload={"topic": topic_name, "loops_count": len(active_loops)},
+    )
+
+    history_msgs = await recent_messages(session, contact.id, limit=6)
+    history_texts = [m.body for m in history_msgs]
+
+    behavioral_intent, intent_conf = classify_conversation_intent(
+        body,
+        relationship=getattr(contact, "relationship", "friend") or "friend",
+        momentum=conv_state.momentum if conv_state else "active",
+        conversation_history=history_texts,
+    )
+    behavior_probs = await estimate_behavioral_probabilities(
+        session,
+        contact=contact,
+        incoming_text=body,
+        intent=behavioral_intent,
+        momentum=conv_state.momentum if conv_state else "active",
+        current_topic=conv_state.current_topic if conv_state else "",
+        has_open_loop=bool(active_loops),
+        open_loop_topic=active_loops[0].topic if active_loops else None,
+    )
+
+    emit_event(
+        AriaEventType.ARIA_THINKING,
+        source="BEHAVIOR",
+        summary=f"Analyzing intent: {behavioral_intent.value} ({int(intent_conf * 100)}% conf)",
+        status="active",
+        correlation_id=correlation_id,
+        payload={"intent": behavioral_intent.value, "confidence": intent_conf},
+    )
+
+    emit_event(
+        AriaEventType.BEHAVIOR_DECISION,
+        source="BEHAVIOR",
+        summary=f"Strategy selected: {behavior_probs.recommended_strategy.value} -> {behavior_probs.recommended_action.value}",
+        status="info",
+        correlation_id=correlation_id,
+        payload={
+            "strategy": behavior_probs.recommended_strategy.value,
+            "action": behavior_probs.recommended_action.value,
+        },
+    )
+
+    opp_verdict = comm_opp.evaluate_conversational_opportunity(
+        body,
+        relationship=getattr(contact, "relationship", "friend") or "friend",
+        conversation_history=history_texts,
+        has_open_loop=bool(active_loops),
+        open_loop_topic=active_loops[0].topic if active_loops else None,
+        momentum=conv_state.momentum if conv_state else "active",
+    )
 
     # Classification is ROUTINE work: runs locally, so the message content
     # stays on this machine.
@@ -205,28 +363,70 @@ async def observe(
         logger.warning("Classifier returned unusable output for message %s", message.id)
 
     # THE GATE. One call, one answer, and everything downstream obeys it.
-    # Evaluated on the incoming message first: a BLOCK here means ARIA does not
-    # even compose a reply, which matters because composing one costs a model
-    # call and, more importantly, creates a plausible-looking thing that
-    # somebody might later send by mistake.
     outcome = await decision.evaluate(session, contact, incoming=body)
 
     if outcome.decision is decision.Decision.BLOCK:
         logger.info(
             "Blocked for %s: %s", contact.handle, outcome.reasons[0] if outcome.reasons else ""
         )
+        emit_event(
+            AriaEventType.ACTION_AUTHORIZED,
+            source="GATEWAY",
+            summary=f"Action blocked by policy: {outcome.reasons[0] if outcome.reasons else 'Blocked'}",
+            status="warning",
+            correlation_id=correlation_id,
+            payload={"decision": "BLOCK"},
+        )
         return Observation(
-            contact, message, mode, reason, classification, None, outcome
+            contact, message, mode, reason, classification, None, outcome,
+            opportunity_verdict=opp_verdict,
+        )
+
+    # Conversational opportunity check: if verdict is SILENCE or WAIT, do not draft or auto-send
+    if opp_verdict.action in (ConversationalAction.SILENCE, ConversationalAction.WAIT) or behavior_probs.recommended_action in (ConversationalAction.SILENCE, ConversationalAction.WAIT):
+        action_chosen = opp_verdict.action if not opp_verdict.should_send else behavior_probs.recommended_action
+        logger.info(
+            "Silence maintained for %s: action=%s; reasons=%s",
+            contact.handle, action_chosen.value, opp_verdict.reasons,
+        )
+        silence_outcome = decision.Outcome(
+            decision=decision.Decision.BLOCK,
+            reasons=[f"Opportunity/Behavior engine: {action_chosen.value} ({'; '.join(opp_verdict.reasons)})"],
+        )
+        emit_event(
+            AriaEventType.BEHAVIOR_DECISION,
+            source="BEHAVIOR",
+            summary=f"Silence maintained for {contact.name or contact.handle} ({action_chosen.value})",
+            status="info",
+            correlation_id=correlation_id,
+            payload={"decision": "SILENCE", "action": action_chosen.value},
+        )
+        return Observation(
+            contact, message, mode, reason, classification, None, silence_outcome,
+            opportunity_verdict=opp_verdict,
         )
 
     draft, draft_row = await _prepare_draft(
         session, model_router, contact=contact, incoming=body,
         classification=classification,
+        suggested_style=opp_verdict.suggested_style,
+        strategy=behavior_probs.recommended_strategy.value,
+        probs=behavior_probs,
     )
     if draft is None:
         return Observation(
-            contact, message, mode, reason, classification, None, outcome
+            contact, message, mode, reason, classification, None, outcome,
+            opportunity_verdict=opp_verdict,
         )
+
+    emit_event(
+        AriaEventType.RESPONSE_GENERATED,
+        source="ARIA",
+        summary=f"Autonomous response drafted for {contact.name or contact.handle}",
+        status="info",
+        correlation_id=correlation_id,
+        payload={"preview": draft[:60]},
+    )
 
     # Re-evaluate WITH the proposed reply. A harmless question can attract a
     # reply that commits MORICE to something; judging only the inbound message
@@ -237,6 +437,21 @@ async def observe(
 
     autonomous_response_id = None
     if final_outcome.decision is decision.Decision.AUTO_SEND:
+        emit_event(
+            AriaEventType.ACTION_AUTHORIZED,
+            source="GATEWAY",
+            summary=f"Action authorized: AUTO_SEND to {contact.name or contact.handle}",
+            status="success",
+            correlation_id=correlation_id,
+            payload={"decision": "AUTO_SEND"},
+        )
+        emit_event(
+            AriaEventType.MESSAGE_SENDING,
+            source="WHATSAPP",
+            summary=f"Handing reply to Action Gateway for {contact.name or contact.handle}",
+            status="active",
+            correlation_id=correlation_id,
+        )
         autonomous_response_id = await _queue_autonomous_reply(
             session,
             contact=contact,
@@ -247,10 +462,20 @@ async def observe(
             inbound_message_id=message.id,
             draft_row=draft_row,
         )
+    else:
+        emit_event(
+            AriaEventType.ACTION_AUTHORIZED,
+            source="GATEWAY",
+            summary=f"Draft placed in review queue for {contact.name or contact.handle}",
+            status="warning",
+            correlation_id=correlation_id,
+            payload={"decision": final_outcome.decision.value},
+        )
 
     return Observation(
         contact, message, mode, reason, classification, draft,
         final_outcome, autonomous_response_id,
+        opportunity_verdict=opp_verdict,
     )
 
 
@@ -323,6 +548,9 @@ async def _prepare_draft(
     contact: Contact,
     incoming: str,
     classification: Classification | None,
+    suggested_style: str = "short",
+    strategy: str = "",
+    probs: Any = None,
 ) -> tuple[str | None, "MessageDraft | None"]:
     """Write a reply in MORICE's learned voice and store it for review.
 
@@ -337,6 +565,8 @@ async def _prepare_draft(
     from src.agents import communication as comm_agent
     from src.memory import get_memory_service
     from src.models import MessageDraft
+    from src.communication import open_loops as comm_loops
+    from src.communication import taste as comm_taste
 
     # Sensitive messages (money, contracts, legal, emotional...) are
     # deliberately NOT drafted. A plausible-sounding draft on a sensitive topic
@@ -349,6 +579,9 @@ async def _prepare_draft(
         )
         return None, None
 
+    active_loops = await comm_loops.get_active_open_loops(session, contact.id)
+    taste_block = await comm_taste.build_taste_context_block(session)
+
     # Recent history gives the reply context; oldest-first reads naturally.
     history = list(reversed(await recent_messages(session, contact.id, limit=8)))
     transcript = "\n".join(
@@ -360,11 +593,16 @@ async def _prepare_draft(
             model_router.resolve(TaskClass.CONVERSE, session).provider,
             get_memory_service(),
             session,
-            platform="whatsapp",
+            platform=contact.channel or "whatsapp",
             conversation=transcript or f"{contact.name}: {incoming}",
             instructions="reply naturally as MORICE would",
             contact=contact,
             intent=classification.intent if classification else "",
+            open_loops=active_loops,
+            taste_context=taste_block,
+            suggested_style=suggested_style,
+            strategy=strategy,
+            probs=probs,
         )
     except Exception as exc:  # noqa: BLE001 — a failed draft must not lose the message
         logger.warning("Draft generation failed for %s: %s", contact.handle, exc)
