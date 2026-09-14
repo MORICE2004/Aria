@@ -129,6 +129,15 @@ async def get_action_explanation(
         final_result = f"Status: {auto_resp.send_status}"
         if auto_resp.decision_reasons:
             topic = auto_resp.decision_reasons[0]
+    elif identifier.startswith("corr_msg_"):
+        inbound_id = identifier.replace("corr_msg_", "")
+        msg = await session.get(WhatsAppMessage, inbound_id)
+        if msg:
+            contact = await session.get(Contact, msg.contact_id)
+            if contact:
+                contact_name = contact.name or contact.handle
+                contact_handle = contact.handle
+                relationship = getattr(contact, "relationship", "Friend") or "Friend"
 
     # 2. Gather correlated timeline events
     corr_id = identifier if identifier.startswith("corr_") else f"corr_msg_{identifier}"
@@ -137,6 +146,16 @@ async def get_action_explanation(
     # If timeline had no events with this exact correlation ID, check if events exist for this action
     if not timeline and auto_resp and auto_resp.inbound_message_id:
         timeline = bus.get_recent(limit=30, correlation_id=f"corr_msg_{auto_resp.inbound_message_id}")
+
+    # Fallback to payload metadata if still Unknown
+    if contact_name == "Unknown" and timeline:
+        for e in timeline:
+            if e.payload and "contact_name" in e.payload and e.payload["contact_name"]:
+                contact_name = str(e.payload["contact_name"])
+            if e.payload and "handle" in e.payload and e.payload["handle"]:
+                contact_handle = str(e.payload["handle"])
+            if e.payload and "topic" in e.payload and e.payload["topic"]:
+                topic = str(e.payload["topic"])
 
     return {
         "identifier": identifier,
