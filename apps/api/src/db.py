@@ -41,6 +41,38 @@ def _sync_sqlite_columns(connection) -> None:
                 connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col.name} {col_type}"))
 
 
+def missing_from_database(connection) -> list[str]:
+    """Tables and columns the models declare that the database does not have.
+
+    The migration revision cannot answer this. A model edited without a
+    migration leaves the revision exactly where it was while every query on
+    that table fails - and the test suite, which builds its schema from the
+    models, stays green throughout. That has now happened three times, so the
+    question is asked of the database directly.
+
+    Synchronous on purpose: call it through `conn.run_sync`.
+    """
+    from sqlalchemy import inspect
+
+    from src import models  # noqa: F401  (import registers the tables on Base)
+
+    inspector = inspect(connection)
+    existing_tables = set(inspector.get_table_names())
+
+    missing: list[str] = []
+    for table in Base.metadata.sorted_tables:
+        if table.name not in existing_tables:
+            missing.append(table.name)
+            continue
+        present = {column["name"] for column in inspector.get_columns(table.name)}
+        missing.extend(
+            f"{table.name}.{column.name}"
+            for column in table.columns
+            if column.name not in present
+        )
+    return missing
+
+
 async def init_db() -> None:
     """Bring the database schema up to date."""
     from sqlalchemy import text

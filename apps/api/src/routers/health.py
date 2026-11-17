@@ -89,15 +89,17 @@ async def _check_database() -> Check:
 
 
 async def _check_schema() -> Check:
-    """Is the database schema at the revision this code expects?
+    """Does the database actually have what this code expects?
 
-    A schema one migration behind is the failure that produced a live 500
-    after the autonomy engine shipped, so it is worth reporting explicitly
-    rather than discovering through a stack trace.
+    Two questions, because the first alone was not enough. A recorded revision
+    says a migration ran; it says nothing about a model that was edited with
+    no migration written. That left this check reporting "ok" for weeks while
+    every query on `contacts` failed, so the tables and columns are now
+    compared against the database itself.
     """
     from sqlalchemy import text
 
-    from src.db import engine
+    from src.db import engine, missing_from_database
 
     if engine.dialect.name != "postgresql":
         return Check(ok=True, detail="sqlite: schema created directly")
@@ -106,11 +108,23 @@ async def _check_schema() -> Check:
         async with engine.connect() as conn:
             result = await conn.execute(text("SELECT version_num FROM alembic_version"))
             current = result.scalar_one_or_none()
-        if not current:
-            return Check(ok=False, detail="no migration revision recorded")
-        return Check(ok=True, detail=f"at revision {current}")
+            missing = await conn.run_sync(missing_from_database)
     except Exception as exc:  # noqa: BLE001
         return Check(ok=False, detail=f"cannot read schema version: {exc}")
+
+    if not current:
+        return Check(ok=False, detail="no migration revision recorded")
+    if missing:
+        shown = ", ".join(missing[:6]) + (" ..." if len(missing) > 6 else "")
+        return Check(
+            ok=False,
+            detail=(
+                f"at revision {current}, but the code expects {len(missing)} "
+                f"thing(s) the database lacks: {shown}. A model changed without "
+                "a migration - generate one with `alembic revision --autogenerate`."
+            ),
+        )
+    return Check(ok=True, detail=f"at revision {current}")
 
 
 async def _check_ollama() -> Check:
