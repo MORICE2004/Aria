@@ -47,6 +47,22 @@ function Require-Python {
   }
 }
 
+function Test-Port([int]$Port) {
+  # Is something accepting connections on this local port? Refused means not
+  # running; anything slower than that is a different question.
+  $client = New-Object System.Net.Sockets.TcpClient
+  try {
+    $attempt = $client.BeginConnect("127.0.0.1", $Port, $null, $null)
+    if (-not $attempt.AsyncWaitHandle.WaitOne(1500)) { return $false }
+    $client.EndConnect($attempt)
+    return $true
+  } catch {
+    return $false
+  } finally {
+    $client.Close()
+  }
+}
+
 switch ($Command.ToLower()) {
 
   "start"  { & (Join-Path $root "start-aria.ps1") }
@@ -88,25 +104,29 @@ switch ($Command.ToLower()) {
     Write-Host "  ARIA status" -ForegroundColor Cyan
     Write-Host "  -----------" -ForegroundColor DarkGray
 
-    try {
-      $ready = Invoke-RestMethod -Uri "http://127.0.0.1:8000/ready" -TimeoutSec 4
+    # "Running" is decided by whether the port accepts a connection, never by
+    # whether an HTTP answer arrived in time. /ready takes about five seconds
+    # (it asks the local model) and the dev dashboard compiles on first hit, so
+    # a short HTTP timeout reported a healthy ARIA as down.
+    if (Test-Port 8000) {
       Write-Host "  API        running" -ForegroundColor Green
-      foreach ($name in $ready.checks.PSObject.Properties.Name) {
-        $check = $ready.checks.$name
-        $colour = "Green"
-        if (-not $check.ok) { $colour = "Yellow" }
-        Write-Host ("    {0,-12} {1}" -f $name, $check.detail) -ForegroundColor $colour
+      try {
+        $ready = Invoke-RestMethod -Uri "http://127.0.0.1:8000/ready" -TimeoutSec 30
+        foreach ($name in $ready.checks.PSObject.Properties.Name) {
+          $check = $ready.checks.$name
+          $colour = "Green"
+          if (-not $check.ok) { $colour = "Yellow" }
+          Write-Host ("    {0,-12} {1}" -f $name, $check.detail) -ForegroundColor $colour
+        }
+      } catch {
+        Write-Host "    readiness check did not answer: $($_.Exception.Message)" -ForegroundColor Yellow
       }
-    } catch {
+    } else {
       Write-Host "  API        not running   (.\aria.ps1 start)" -ForegroundColor Yellow
     }
 
-    try {
-      Invoke-WebRequest -Uri "http://127.0.0.1:3000" -TimeoutSec 4 -UseBasicParsing | Out-Null
-      Write-Host "  Dashboard  running" -ForegroundColor Green
-    } catch {
-      Write-Host "  Dashboard  not running   (.\aria.ps1 start)" -ForegroundColor Yellow
-    }
+    if (Test-Port 3000) { Write-Host "  Dashboard  running" -ForegroundColor Green }
+    else { Write-Host "  Dashboard  not running   (.\aria.ps1 start)" -ForegroundColor Yellow }
 
     $observer = Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
       Where-Object { $_.CommandLine -like "*wa-bridge*index.js*" }
