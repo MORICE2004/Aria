@@ -4,6 +4,51 @@ Updated 2026-09-10 (Commissioning Completed). Keep this current after every sign
 
 ---
 
+# SESSION 2026-11-18 - read this first
+
+**709 backend + 31 frontend + 10 bridge tests passing. Lint 0 errors. Build
+clean. `alembic check`: no drift.**
+
+## The big one: ARIA could not process a message on her real database
+
+Eight tables and four `contacts` columns had been added to the models since
+September with no migration. Tests build their schema from the models on
+SQLite, so they stayed green, while every query touching `contacts` on Postgres
+failed with `UndefinedColumnError` - every WhatsApp path. `/ready` said "schema
+ok" throughout because it only checked that a revision was recorded.
+
+- Migration `ce0ecbc2cd7e` adds them (backed up first:
+  `backups/aria_2026-11-17_040517.sql`). Autogenerate again proposed NOT NULL
+  columns with no default; fixed before applying.
+- `/ready` now compares every model table and column against the database and
+  names what is missing. `tests/test_schema_drift.py` pins it.
+
+**Rule for whoever changes a model next:** run
+`.venv\Scripts\alembic.exe check` from `apps/api` before committing.
+
+## Also done
+
+| What | Note |
+|---|---|
+| `.\aria.ps1 status` | Called a healthy ARIA "not running" (4 s timeout vs a 5 s `/ready`). Now checks the port. |
+| Date resolver (`src/core/when.py`) | Was untracked with 2 failing cases. Fixed, committed, 90 tests. |
+| Reminders | `remind me to X <when>` / `nikumbushe X <when>` create a reminder task. Ambiguous times are asked about and nothing is saved. Dashboard and briefing only - no phone push. |
+| Frontend lint | 10 errors from the HUD overhaul cleared, no behaviour change. |
+
+## State of the outside world
+
+- **Tailscale is live**: this PC is `100.124.72.36` on the tailnet.
+- **WhatsApp observer is NOT linked**: `apps/wa-bridge/auth` is empty, so ARIA
+  receives nothing. The 2026-09-10 note above claiming an active observer
+  session is no longer true. Fix: `.\aria.ps1 bridge`, scan the QR.
+- **Sender** has credentials from 2026-08-17. A dry run works, but a dry run
+  never touches the device, so whether WhatsApp still honours that session is
+  unverified.
+- **The GitHub repo is still public.**
+- `ANTHROPIC_API_KEY` is empty and `LLM_PROVIDER=gemini`. The Claude adapter
+  (`src/llm/claude.py`) is built and priced; it is simply not selected.
+
+
 # SESSION 2026-09-10 (FINAL) — ARIA REAL-WORLD COMMISSIONING & PILOT OPERATIONAL READINESS
 
 **527 backend tests (100%) + 31 frontend tests (100%) + 10 bridge tests passing. Bridge containment verified (0 violations). 16 commissioning drill phases passed (100% READY).**
