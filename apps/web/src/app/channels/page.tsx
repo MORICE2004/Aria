@@ -75,7 +75,8 @@ export default function ChannelsPage() {
   }, []);
 
   useEffect(() => {
-    fetchAll();
+    const first = setTimeout(fetchAll, 0);
+    return () => clearTimeout(first);
   }, [fetchAll]);
 
   const copyToClipboard = async (text: string, key: string) => {

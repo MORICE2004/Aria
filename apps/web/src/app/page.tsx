@@ -21,6 +21,23 @@ import {
   defaultVoiceProvider,
 } from "@/lib/voice";
 
+// The slice of the Web Speech API this page uses. Browsers ship it under
+// two names and TypeScript's DOM types include neither, so it is declared
+// here rather than reached through `any`.
+type SpeechResultList = ArrayLike<ArrayLike<{ transcript: string }>>;
+type SpeechRecognitionLike = {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onstart: (() => void) | null;
+  onresult: ((event: { results: SpeechResultList }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+};
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
 type CoreState =
   | "idle"
   | "listening"
@@ -57,7 +74,7 @@ export default function LiveStateTacticalHudPage() {
   const [systemHealth, setSystemHealth] = useState<string>("OPTIMAL");
   const [isBackendOnline, setIsBackendOnline] = useState<boolean>(true);
   const [isStale, setIsStale] = useState<boolean>(false);
-  const [lastHeartbeat, setLastHeartbeat] = useState<number>(Date.now());
+  const [lastHeartbeat, setLastHeartbeat] = useState<number>(() => Date.now());
   const [commandInput, setCommandInput] = useState<string>("");
   const [isMicActive, setIsMicActive] = useState<boolean>(false);
   const [mobileTab, setMobileTab] = useState<"hud" | "matrix" | "voice" | "defense" | "systems">("hud");
@@ -164,7 +181,7 @@ export default function LiveStateTacticalHudPage() {
   const [notificationBanner, setNotificationBanner] = useState<string | null>(null);
 
   // Refs
-  const recognitionRef = useRef<any>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const commandInputRef = useRef<HTMLInputElement | null>(null);
   const eventSourceUnsubRef = useRef<(() => void) | null>(null);
 
@@ -335,7 +352,7 @@ export default function LiveStateTacticalHudPage() {
 
   // ── 5. Subscribe to Server-Sent Events (/events) ──
   useEffect(() => {
-    pollBackendData();
+    const firstPoll = setTimeout(pollBackendData, 0);
     const pollTimer = setInterval(pollBackendData, 10000);
 
     const sseUrl = `${API_URL}/events`;
@@ -365,7 +382,9 @@ export default function LiveStateTacticalHudPage() {
         setIsStale(true);
       };
     } catch {
-      setIsStale(true);
+      // EventSource refused to open at all. Reported a tick later, like the
+      // first poll above, so the effect itself never sets state while running.
+      setTimeout(() => setIsStale(true), 0);
     }
 
     eventSourceUnsubRef.current = () => {
@@ -373,6 +392,7 @@ export default function LiveStateTacticalHudPage() {
     };
 
     return () => {
+      clearTimeout(firstPoll);
       clearInterval(pollTimer);
       if (eventSourceUnsubRef.current) eventSourceUnsubRef.current();
     };
@@ -389,7 +409,12 @@ export default function LiveStateTacticalHudPage() {
       return;
     }
 
-    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    const speechWindow = window as unknown as {
+      SpeechRecognition?: SpeechRecognitionCtor;
+      webkitSpeechRecognition?: SpeechRecognitionCtor;
+    };
+    const SpeechRec =
+      speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition;
     if (!SpeechRec) {
       setIsMicActive(true);
       setCoreState("listening");
@@ -410,9 +435,9 @@ export default function LiveStateTacticalHudPage() {
         setTranscription("ARIA listening... speak your command.");
       };
 
-      rec.onresult = (evt: any) => {
+      rec.onresult = (evt) => {
         const text = Array.from(evt.results)
-          .map((r: any) => r[0].transcript)
+          .map((r) => r[0].transcript)
           .join("");
         setTranscription(text);
         setCommandInput(text);
@@ -763,7 +788,7 @@ export default function LiveStateTacticalHudPage() {
             <span className="font-headline-sm text-label-lg font-bold text-primary tracking-widest">
               ARIA
             </span>
-            <span className="text-outline-variant font-label-sm">//</span>
+            <span className="text-outline-variant font-label-sm">{"//"}</span>
             <span className="text-primary-fixed-dim font-semibold">PERSONAL AI CORE</span>
             <span className="text-[9px] px-1 py-0.5 rounded bg-surface-container-high border border-outline-variant/40 text-on-surface-variant">
               v2.4
@@ -885,7 +910,7 @@ export default function LiveStateTacticalHudPage() {
                 <div>
                   <div className="font-headline-sm text-body-md font-bold text-primary tracking-wider flex items-center gap-1">
                     ARIA OS
-                    <span className="text-outline-variant font-label-sm">//</span>
+                    <span className="text-outline-variant font-label-sm">{"//"}</span>
                     <span className="text-on-surface font-semibold text-xs">MORICE</span>
                   </div>
                   <div className="text-label-sm font-label-sm text-primary-container flex items-center gap-1.5 mt-0.5">
