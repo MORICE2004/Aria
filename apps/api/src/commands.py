@@ -187,6 +187,18 @@ FORGET_SUBJECT = _subject_command(
     r"(?:delete|remove)\s+(?:the\s+)?memor(?:y|ies)\s+(?:about|of)",
 )
 
+# The subject carries both what and when: "remind me to call Juma tomorrow at
+# 4pm", "nikumbushe kuangalia Oxford application kesho saa kumi jioni". Taking
+# the two apart is src/core/when.py's job, and it never guesses - so neither
+# does this command. An unclear time gets a question and creates nothing.
+REMIND_EN = _subject_command(
+    r"remind\s+me(?:\s+(?:to|about|of|that))?",
+    r"set\s+(?:me\s+)?a\s+reminder(?:\s+(?:to|for|about))?",
+)
+REMIND_SW = _subject_command(
+    r"(?:naomba\s+|tafadhali\s+)?u?nikumbushe",
+)
+
 # "Remember what I told you about the visa?" is a question, not an instruction
 # to store the sentence. An interrogative subject plus a question mark is the
 # reliable signal, and it costs one check.
@@ -392,6 +404,15 @@ async def _handle_subject_command(
     the subject "that", so the no-argument form is checked first or it would
     never be reached.
     """
+    # Reminders first: they need only the database, so they must not be lost
+    # to the memory-service guard below.
+    for pattern, language in ((REMIND_EN, "en"), (REMIND_SW, "sw")):
+        subject = _subject(pattern, message)
+        if subject:
+            if message.rstrip().endswith("?") and _INTERROGATIVE.match(subject):
+                return None  # "remind me what we agreed?" is a question
+            return Handled(await _remind(session, subject, language), "remind")
+
     if memory is None:
         # Every command below needs the memory service. Without it there is
         # nothing to dispatch to, and falling through to the model is a better
@@ -454,6 +475,71 @@ def _subject(pattern: re.Pattern[str], message: str) -> str | None:
     if subject.rstrip(".,:;!?").casefold() in _EMPTY_SUBJECTS:
         return None
     return subject
+
+
+async def _remind(session: AsyncSession, subject: str, language: str) -> str:
+    """Create a reminder, or say exactly what is missing. Never a guess.
+
+    A reminder for the wrong hour is worse than none: it fires, he trusts it,
+    and the thing has already happened. So when the time is ambiguous this asks
+    the resolver's own question and stores nothing - and says that it stored
+    nothing, because a question that reads like a confirmation is how a
+    reminder he believes exists turns out not to.
+
+    The reply is honest about delivery too. A reminder is a task with a due
+    time: it shows on the tasks page and in the briefing, and raises a
+    notification on the dashboard once it is due. ARIA has no way to push to
+    his phone, and does not imply one.
+    """
+    from datetime import timezone
+
+    from src.core import clock, when
+    from src.models import Task
+
+    swahili = language == "sw"
+    result = when.resolve(subject, clock.now())
+
+    if isinstance(result, when.Unclear):
+        question = result.question_sw if swahili else result.question_en
+        nothing_saved = (
+            "Sijaweka kikumbusho bado. Niambie tena, pamoja na siku na saa."
+            if swahili
+            else "I have not set anything yet. Say it again with the day and the time."
+        )
+        return f"{question}\n\n{nothing_saved}"
+
+    what = result.rest.strip(" \t\n.,:;-")
+    if not what:
+        return (
+            "Nikukumbushe nini? Sijaweka kikumbusho bado."
+            if swahili
+            else "Remind you of what? I have not set anything yet."
+        )
+
+    session.add(
+        Task(
+            title=what[:300],
+            kind="reminder",
+            due_at=result.when.astimezone(timezone.utc),
+        )
+    )
+    await session.commit()
+
+    moment = when.describe(result.when, "sw" if swahili else "en")
+    if swahili:
+        return (
+            f'Sawa, nitakukumbusha: "{what}"\n'
+            f"Lini: {moment}\n\n"
+            "Kiko kwenye ukurasa wa kazi na kwenye muhtasari wako. Nitakuonyesha "
+            "arifa kwenye dashibodi muda ukifika - siwezi kutuma kwenye simu yako."
+        )
+    return (
+        f'Reminder set: "{what}"\n'
+        f"When: {moment}\n\n"
+        "It is on your tasks page and in your briefing, and I will raise a "
+        "notification on the dashboard when it is due. I cannot push to your "
+        "phone, so it reaches you when you next look at ARIA."
+    )
 
 
 async def _remember(

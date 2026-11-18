@@ -364,3 +364,137 @@ def test_an_unfinished_command_reaches_the_model(client: TestClient) -> None:
     for unfinished in ("remember that ...", "research ...", "remember that"):
         _say(client, unfinished)
     assert client.get("/memory").json() == []
+
+
+# ---------- reminders ----------
+#
+# The rule these pin is the resolver's own: a reminder is set for exactly one
+# moment, or it is not set. A reminder for the wrong hour fires, is trusted,
+# and the thing it was about has already happened.
+
+def _local_due(task: dict) -> str:
+    """A task's due time as he would read it on a clock in Dar es Salaam."""
+    from datetime import datetime, timezone
+
+    from src.core import when
+
+    due = datetime.fromisoformat(task["due_at"])
+    if due.tzinfo is None:  # SQLite hands back naive datetimes; ARIA stores UTC
+        due = due.replace(tzinfo=timezone.utc)
+    return due.astimezone(when.local_zone()).strftime("%H:%M")
+
+
+def _tomorrow_local() -> str:
+    from datetime import timedelta
+
+    from src.core import clock, when
+
+    return (clock.now().astimezone(when.local_zone()) + timedelta(days=1)).strftime(
+        "%Y-%m-%d"
+    )
+
+
+def test_remind_me_creates_a_reminder_at_the_stated_moment(client: TestClient) -> None:
+    reply = _say(client, "ARIA, remind me to call Juma tomorrow at 4pm")
+
+    assert "Reminder set" in reply
+    tasks = client.get("/tasks").json()
+    assert len(tasks) == 1
+    assert tasks[0]["title"] == "call Juma"
+    assert tasks[0]["kind"] == "reminder"
+    assert _local_due(tasks[0]) == "16:00"
+
+
+def test_a_swahili_reminder_uses_the_swahili_clock(client: TestClient) -> None:
+    """ "saa kumi jioni" is the tenth hour from sunrise: four in the afternoon."""
+    from datetime import datetime, timezone
+
+    from src.core import when
+
+    reply = _say(client, "nikumbushe kuangalia Oxford application kesho saa kumi jioni")
+
+    assert "nitakukumbusha" in reply  # answered in the language he asked in
+    task = client.get("/tasks").json()[0]
+    assert task["title"] == "kuangalia Oxford application"
+    assert _local_due(task) == "16:00"
+
+    due = datetime.fromisoformat(task["due_at"])
+    if due.tzinfo is None:
+        due = due.replace(tzinfo=timezone.utc)
+    assert due.astimezone(when.local_zone()).strftime("%Y-%m-%d") == _tomorrow_local()
+
+
+def test_an_ambiguous_hour_is_asked_about_and_nothing_is_set(
+    client: TestClient,
+) -> None:
+    """ "at 4" is four in the morning or four in the afternoon. Not ARIA's call."""
+    reply = _say(client, "remind me to call Juma tomorrow at 4")
+
+    assert "16:00" in reply and "04:00" in reply  # both readings, offered back
+    assert "not set anything" in reply
+    assert client.get("/tasks").json() == []
+
+
+def test_a_reminder_with_no_time_is_not_given_one(client: TestClient) -> None:
+    reply = _say(client, "remind me to renew my passport")
+
+    assert "not set anything" in reply
+    assert client.get("/tasks").json() == []
+
+
+def test_a_time_with_nothing_to_be_reminded_of_is_not_a_reminder(
+    client: TestClient,
+) -> None:
+    reply = _say(client, "remind me tomorrow at 4pm")
+
+    assert "Remind you of what" in reply
+    assert client.get("/tasks").json() == []
+
+
+def test_the_reply_does_not_promise_a_phone_notification(client: TestClient) -> None:
+    """She has no push channel. Implying one is how a reminder gets missed."""
+    reply = _say(client, "remind me to call Juma tomorrow at 4pm")
+    assert "cannot push to your phone" in reply
+
+
+def test_asking_to_be_reminded_of_a_fact_is_a_question(client: TestClient) -> None:
+    reply = _say(client, "remind me what we agreed with the landlord?")
+
+    assert "Echo:" in reply  # reached the model
+    assert client.get("/tasks").json() == []
+
+
+def test_a_sentence_mentioning_reminders_is_not_a_reminder(client: TestClient) -> None:
+    reply = _say(client, "I keep forgetting to remind myself about the rent")
+
+    assert "Echo:" in reply
+    assert client.get("/tasks").json() == []
+
+
+def test_reminders_work_without_the_memory_service() -> None:
+    """They need only the database, so a caller without memory still gets them."""
+    import asyncio
+
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import StaticPool
+
+    from src import commands
+    from src.db import Base
+    from src.models import Task
+
+    async def scenario() -> tuple[str, int]:
+        engine = create_async_engine(
+            "sqlite+aiosqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            handled = await commands.handle(session, "remind me to call Juma tomorrow at 4pm")
+            count = len((await session.execute(select(Task))).scalars().all())
+        await engine.dispose()
+        return handled.command, count
+
+    assert asyncio.run(scenario()) == ("remind", 1)
