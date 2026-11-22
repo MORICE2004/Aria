@@ -75,8 +75,22 @@ switch ($Command.ToLower()) {
 
   "send" {
     # The only process that can send. Started deliberately, never automatically.
+    # It delivers only to the owner allowlist in apps\wa-bridge\config.json
+    # (deliverTo); with none set it delivers nothing.
     if ($DryRun) { node (Join-Path $bridge "sender.js") --dry-run }
-    else         { node (Join-Path $bridge "sender.js") }
+    else {
+      # Same pairing help as the observer gets: a page that opens only if a
+      # code appears and re-renders as WhatsApp rotates it.
+      $qr = $null
+      $renderer = Join-Path $root "scripts\render-whatsapp-qr.py"
+      if ((Test-Path $python) -and (Test-Path $renderer)) {
+        $qr = Start-Process -FilePath $python `
+          -ArgumentList @($renderer, "--role", "sender") `
+          -PassThru -WindowStyle Minimized
+      }
+      try { node (Join-Path $bridge "sender.js") }
+      finally { if ($qr -and -not $qr.HasExited) { Stop-Process -Id $qr.Id -Force } }
+    }
   }
 
   "qr" {

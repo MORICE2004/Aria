@@ -101,7 +101,7 @@ _PAGE_TEMPLATE = """<!doctype html>
 <main>
   <h1>Link ARIA's {role} device</h1>
   <p>{role_note}</p>
-  <p>Use the demo number, not your main one.</p>
+  <p>{account_note}</p>
   {body}
   <p class="steps">
     WhatsApp &rarr; Settings &rarr; Linked Devices &rarr; Link a Device
@@ -145,7 +145,13 @@ def render_page(payload: str | None, *, linked: bool, role: str) -> str:
         role_note=(
             "This is the device that RECEIVES messages for ARIA. It cannot send."
             if role == "observer"
-            else "This is the device that DELIVERS ARIA's approved replies."
+            else "This is the device that DELIVERS ARIA's approved messages."
+        ),
+        account_note=(
+            "Use the demo number, not your main one."
+            if role == "observer"
+            else "Scan with the WhatsApp account ARIA should send FROM. It delivers "
+            "only to the owner number on its allowlist, and nothing if that is unset."
         ),
     )
 

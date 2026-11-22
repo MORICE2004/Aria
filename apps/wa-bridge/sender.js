@@ -54,6 +54,12 @@ import makeWASocket, {
 import pino from "pino";
 import qrcode from "qrcode-terminal";
 
+import {
+  checkRecipient,
+  describeRecipient,
+  normaliseNumber,
+  parseAllowlist,
+} from "./allowlist.js";
 import { makeQrFallback } from "./qr-fallback.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -86,12 +92,20 @@ function loadConfig() {
     confirmUrl: `${base}/outbound/confirm`,
     releaseUrl: `${base}/outbound/release`,
     secret,
+    // Who may receive anything at all. Absent or malformed: nobody.
+    allowlist: parseAllowlist(file.deliverTo),
   };
 }
 
 const DRY_RUN = process.argv.includes("--dry-run");
 const cfg = loadConfig();
 const log = pino({ level: "warn" });
+
+function describeAllowlist(policy) {
+  if (policy.mode === "self") return "the linked account only (self)";
+  if (policy.mode === "list") return `owner list (${policy.numbers.size} number(s))`;
+  return `CLOSED, nothing will be delivered (${policy.problem})`;
+}
 
 async function post(url, body) {
   const controller = new AbortController();
@@ -128,11 +142,18 @@ async function deliverApproved(sock) {
   if (!claimed?.messages?.length) return;
 
   for (const message of claimed.messages) {
+    const selfId = sock?.user?.id ?? null;
+    const verdict = checkRecipient(message.handle, cfg.allowlist, selfId);
+    const who = describeRecipient(message.handle, cfg.allowlist, selfId);
+
     if (sock === null) {
       // Dry run. Report what would happen, then give the message back so it
-      // is still there to send for real once a device is linked.
+      // is still there to send for real once a device is linked. A dry run
+      // has no device identity, so "self" always reads as refused here.
       console.log(
-        `[sender] WOULD SEND to ${message.handle}: "${message.body}"`,
+        verdict.ok
+          ? `[sender] WOULD SEND to ${who}: "${message.body}"`
+          : `[sender] WOULD REFUSE (${verdict.reason}): "${message.body.slice(0, 60)}"`,
       );
       const released = await post(cfg.releaseUrl, {
         id: message.id,
@@ -146,12 +167,22 @@ async function deliverApproved(sock) {
       continue;
     }
 
+    if (!verdict.ok) {
+      // Terminal, not a release: releasing would hand the same message back
+      // every poll, forever. Recorded as failed with the reason, so the audit
+      // trail says exactly why it never went.
+      await post(cfg.confirmUrl, {
+        id: message.id,
+        ok: false,
+        error: `refused by sender: ${verdict.reason}`,
+      });
+      console.warn(`[sender] REFUSED a message: ${verdict.reason}`);
+      continue;
+    }
+
     try {
-      let jid = message.handle;
-      if (!jid.includes("@")) {
-        const clean = jid.replace(/[^0-9]/g, "");
-        jid = `${clean}@s.whatsapp.net`;
-      }
+      // Built from the validated digits, never from the raw handle.
+      const jid = `${normaliseNumber(message.handle)}@s.whatsapp.net`;
 
       // Simulate natural typing presence (inspired by Evolution API & Baileys)
       try {
@@ -166,17 +197,17 @@ async function deliverApproved(sock) {
       await sock.sendMessage(jid, { text: message.body });
       await post(cfg.confirmUrl, { id: message.id, ok: true });
       console.log(
-        `[sender] sent to ${message.handle}: ` +
+        `[sender] sent to ${who}: ` +
           `"${message.body.slice(0, 60)}${message.body.length > 60 ? "..." : ""}"`,
       );
     } catch (err) {
       const error = err?.message || String(err);
       if (error.includes("Connection Closed") || error.includes("precondition") || error.includes("428")) {
         await post(cfg.releaseUrl, { id: message.id, reason: "socket reconnecting" });
-        console.warn(`[sender] connection dropped while sending to ${message.handle}, released back to queue`);
+        console.warn(`[sender] connection dropped while sending to ${who}, released back to queue`);
       } else {
         await post(cfg.confirmUrl, { id: message.id, ok: false, error });
-        console.error(`[sender] FAILED to ${message.handle}: ${error}`);
+        console.error(`[sender] FAILED to ${who}: ${error}`);
       }
     }
   }
@@ -230,8 +261,10 @@ async function start() {
     if (connection === "open") {
       currentSock = sock;
       qrFallback.clear();
-      const me = sock.user?.id?.split(":")[0] || "unknown";
-      console.log(`\n  Connected as +${me} - SENDER.`);
+      // The linked number is deliberately not printed: numbers never go to
+      // output or logs. The phone's Linked Devices list shows which it is.
+      console.log("\n  Connected - SENDER device is linked.");
+      console.log(`  Delivery allowlist: ${describeAllowlist(cfg.allowlist)}`);
       console.log("  Delivers only messages ARIA has already approved.\n");
       poll();
     }
@@ -252,6 +285,7 @@ async function start() {
 if (DRY_RUN) {
   console.log("\n  ARIA WhatsApp sender - DRY RUN");
   console.log(`  claiming from ${cfg.claimUrl}`);
+  console.log(`  delivery allowlist: ${describeAllowlist(cfg.allowlist)}`);
   console.log("  No device is linked and nothing will be sent.\n");
   // One pass, then stop: this is a check, not a service. sock === null is
   // what deliverApproved reads as "dry run".
@@ -268,6 +302,7 @@ if (DRY_RUN) {
 } else {
   console.log("\n  ARIA WhatsApp sender");
   console.log(`  polling ${cfg.claimUrl}`);
+  console.log(`  delivery allowlist: ${describeAllowlist(cfg.allowlist)}`);
   console.log("  This process can send. The observer still cannot.\n");
   start().catch((err) => {
     console.error("[sender] fatal:", err);
