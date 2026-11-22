@@ -1,7 +1,24 @@
-"""ARIA Event Streaming & Operational Explanation Router.
+"""ARIA event stream and action explanations.
 
-Provides Server-Sent Events (SSE) for the real-time Tactical and Mobile HUD,
-along with recent event logs and operational explanation queries.
+Mounted behind the dashboard login (see main.py). The stream carries contact
+names, message previews and decision timelines, so it gets the same protection
+as everything else holding personal data.
+
+Two rules shape this module.
+
+**An explanation comes from records, or it does not come.** This endpoint used
+to fill every unknown field with a confident default - confidence 0.92, tone
+"Casual & Friendly", result "Executed & Delivered" - so a request for an ID
+ARIA had never seen produced a complete-looking account of a message that was
+never sent. Every field below is read from a stored decision, outbound row or
+audit event. A field with no evidence is null and named in `missing`, and an
+identifier with no evidence at all is a 404.
+
+**Stream events carry their own IDs.** Each SSE frame has an `id:` line, so a
+client can deduplicate the catch-up replay sent on every connect, and a client
+that reconnects with `Last-Event-ID` is sent only what it missed - from the
+in-memory history, which is bounded and does not survive a restart. The
+explanation says so rather than implying a durable timeline.
 """
 
 from __future__ import annotations
@@ -11,47 +28,78 @@ import json
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.events import AriaEvent, AriaEventType, get_event_bus
+from src.core.events import AriaEvent, get_event_bus
 from src.db import get_session
-from src.models import AutonomousResponse, Contact, OutboundMessage, WhatsAppMessage
+from src.models import (
+    AuditEvent,
+    AutonomousResponse,
+    Contact,
+    MessageDraft,
+    OutboundMessage,
+    WhatsAppMessage,
+)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/events", tags=["events"])
 
+# How much history a fresh connection is sent, so the HUD has context at once.
+CATCH_UP_EVENTS = 15
+HEARTBEAT_SECONDS = 15.0
 
-@router.get("", summary="Real-time Server-Sent Events (SSE) stream")
-async def stream_events(request: Request):
-    """Streams live ARIA events to dashboards via SSE.
 
-    - Replays the last 15 events on connect so the UI has immediate context.
-    - Emits live events as they occur on the event bus.
-    - Sends a periodic comment (: ping) every 15s to maintain proxy & tunnel connections.
+def _frame(event: AriaEvent) -> str:
+    return f"id: {event.id}\ndata: {json.dumps(event.to_dict())}\n\n"
+
+
+def _catch_up(last_event_id: str | None) -> list[AriaEvent]:
+    """Events to replay on connect.
+
+    With a Last-Event-ID still in the history, only the events after it. With
+    one that has aged out of the bounded history, the client has a gap it
+    cannot recover from here - it gets the recent tail and must treat its view
+    as possibly incomplete, which the client marks as such.
+    """
+    history = get_event_bus().get_recent(limit=100)
+    if last_event_id:
+        for index, event in enumerate(history):
+            if event.id == last_event_id:
+                return history[index + 1 :]
+    return history[-CATCH_UP_EVENTS:]
+
+
+@router.get("", summary="Live event stream (SSE framing, authenticated)")
+async def stream_events(
+    request: Request,
+    last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+):
+    """Stream live ARIA events.
+
+    Server-sent-event framing over a normal authenticated GET, so a fetch-based
+    reader that sends the Authorization header can consume it. A comment line
+    every 15 seconds keeps proxies from closing an idle connection and lets the
+    client tell "quiet" from "disconnected".
     """
     bus = get_event_bus()
     queue = bus.subscribe()
+    replay = _catch_up(last_event_id)
 
     async def event_generator():
         try:
-            # Catch-up: send recent 15 events
-            recent = bus.get_recent(limit=15)
-            for evt in recent:
-                yield f"data: {json.dumps(evt.to_dict())}\n\n"
-
-            # Stream loop
+            for event in replay:
+                yield _frame(event)
             while True:
                 if await request.is_disconnected():
                     break
                 try:
-                    event: AriaEvent = await asyncio.wait_for(queue.get(), timeout=15.0)
-                    yield f"data: {json.dumps(event.to_dict())}\n\n"
+                    event = await asyncio.wait_for(queue.get(), timeout=HEARTBEAT_SECONDS)
+                    yield _frame(event)
                 except asyncio.TimeoutError:
-                    # Heartbeat comment to keep connection alive through Cloudflare / proxies
                     yield ": ping\n\n"
         except asyncio.CancelledError:
             pass
@@ -69,116 +117,184 @@ async def stream_events(request: Request):
     )
 
 
-@router.get("/recent", summary="List recent events from in-memory ring buffer")
+@router.get("/recent", summary="Recent events from the in-memory history")
 async def get_recent_events(
     limit: int = Query(default=50, ge=1, le=100),
-    correlation_id: Optional[str] = Query(default=None),
+    correlation_id: Optional[str] = Query(default=None, max_length=120),
 ):
-    """Retrieve recent events from the in-memory circular buffer."""
-    bus = get_event_bus()
-    events = bus.get_recent(limit=limit, correlation_id=correlation_id)
+    events = get_event_bus().get_recent(limit=limit, correlation_id=correlation_id)
     return [e.to_dict() for e in events]
 
 
-@router.get("/explanation/{identifier}", summary="Jarvis operational explanation")
+def _timeline(correlation_id: str) -> list[dict]:
+    return [
+        {
+            "id": e.id,
+            "time": e.timestamp,
+            "type": e.type.value if hasattr(e.type, "value") else str(e.type),
+            "source": e.source,
+            "status": e.status,
+            "summary": e.summary,
+        }
+        for e in get_event_bus().get_recent(limit=100, correlation_id=correlation_id)
+    ]
+
+
+async def _audit_trail(session: AsyncSession, action_request_id: str | None) -> list[dict]:
+    if not action_request_id:
+        return []
+    rows = (
+        await session.execute(
+            select(AuditEvent)
+            .where(AuditEvent.action_request_id == action_request_id)
+            .order_by(AuditEvent.created_at)
+        )
+    ).scalars()
+    return [
+        {"event": a.event, "detail": a.detail, "time": a.created_at.isoformat()}
+        for a in rows
+    ]
+
+
+async def _outbound_for(
+    session: AsyncSession, response: AutonomousResponse
+) -> OutboundMessage | None:
+    return (
+        await session.execute(
+            select(OutboundMessage)
+            .where(OutboundMessage.autonomous_response_id == response.id)
+            .order_by(OutboundMessage.created_at.desc())
+        )
+    ).scalars().first()
+
+
+def _delivery(response: AutonomousResponse | None, outbound: OutboundMessage | None) -> dict:
+    """What actually happened to the message, in the transport's own terms.
+
+    "sent" is only reported when the sender confirmed it. A claimed message is
+    one handed to the transport whose outcome is not yet known, and is said so.
+    """
+    if outbound is not None:
+        return {
+            "status": outbound.status,
+            "detail": outbound.last_error or None,
+            "confirmed_by_transport": outbound.status in ("sent", "failed"),
+            "sent_at": outbound.sent_at.isoformat() if outbound.sent_at else None,
+        }
+    if response is not None:
+        return {
+            "status": response.send_status,
+            "detail": response.send_error or None,
+            "confirmed_by_transport": response.send_status in ("sent", "failed"),
+            "sent_at": None,
+        }
+    return {"status": None, "detail": None, "confirmed_by_transport": False, "sent_at": None}
+
+
+@router.get("/explanation/{identifier}", summary="Why ARIA did something, from records")
 async def get_action_explanation(
     identifier: str, session: AsyncSession = Depends(get_session)
 ):
-    """Explain why ARIA took an action or made a decision without private reasoning.
+    """Explain an action from its stored decision, delivery state and audit trail.
 
-    Accepts an AutonomousResponse ID, OutboundMessage ID, or correlation ID.
-    Returns: Contact, Relationship, Topic, Detected Tone, Language, Predicted Action,
-    Confidence, Risk, Autonomy Mode, Final Result, and the Correlated Event Timeline.
+    Accepts an AutonomousResponse ID, a MessageDraft ID, an OutboundMessage ID
+    or a `corr_msg_<inbound id>` correlation ID. Never chain-of-thought: only
+    what was recorded. 404 when nothing is recorded.
     """
-    bus = get_event_bus()
+    if len(identifier) > 120:
+        raise HTTPException(422, "identifier too long")
 
-    # 1. Search for AutonomousResponse
-    auto_resp: Optional[AutonomousResponse] = None
+    response: AutonomousResponse | None = None
+    draft: MessageDraft | None = None
+    outbound: OutboundMessage | None = None
+    inbound: WhatsAppMessage | None = None
+
     if identifier.startswith("corr_msg_"):
-        inbound_id = identifier.replace("corr_msg_", "")
-        res = await session.execute(
-            select(AutonomousResponse).where(AutonomousResponse.inbound_message_id == inbound_id)
-        )
-        auto_resp = res.scalars().first()
+        inbound_id = identifier.removeprefix("corr_msg_")
+        response = (
+            await session.execute(
+                select(AutonomousResponse).where(
+                    AutonomousResponse.inbound_message_id == inbound_id
+                )
+            )
+        ).scalars().first()
+        if response is None:
+            response = await session.get(AutonomousResponse, inbound_id)
+        if response is None:
+            inbound = await session.get(WhatsAppMessage, inbound_id)
     else:
-        auto_resp = await session.get(AutonomousResponse, identifier)
+        response = await session.get(AutonomousResponse, identifier)
+        if response is None:
+            draft = await session.get(MessageDraft, identifier)
+        if response is None and draft is None:
+            outbound = await session.get(OutboundMessage, identifier)
+            if outbound is not None and outbound.autonomous_response_id:
+                response = await session.get(AutonomousResponse, outbound.autonomous_response_id)
 
-    contact_name = "Unknown"
-    contact_handle = "Unknown"
-    relationship = "Unknown"
-    topic = "General Conversation"
-    detected_tone = "Casual & Friendly"
-    language = "English"
-    predicted_action = "reply"
-    confidence = 0.92
-    risk_level = "low"
-    autonomy_mode = "L3 Semi-Autonomous"
-    final_result = "Executed & Delivered"
+    if response is not None and outbound is None:
+        outbound = await _outbound_for(session, response)
 
-    if auto_resp:
-        contact = await session.get(Contact, auto_resp.contact_id)
-        if contact:
-            contact_name = contact.name or contact.handle
-            contact_handle = contact.handle
-            relationship = getattr(contact, "relationship", "Friend") or "Friend"
+    correlation = identifier if identifier.startswith("corr_") else None
+    if correlation is None and response is not None and response.inbound_message_id:
+        correlation = f"corr_msg_{response.inbound_message_id}"
+    timeline = _timeline(correlation) if correlation else []
 
-        predicted_action = auto_resp.action_type or auto_resp.decision or "reply"
-        confidence = auto_resp.communication_confidence or 0.90
-        risk_level = auto_resp.risk_level or "low"
-        autonomy_mode = auto_resp.autonomy_mode or "L3 Semi-Autonomous"
-        final_result = f"Status: {auto_resp.send_status}"
-        if auto_resp.decision_reasons:
-            topic = auto_resp.decision_reasons[0]
-    elif identifier.startswith("corr_msg_"):
-        inbound_id = identifier.replace("corr_msg_", "")
-        msg = await session.get(WhatsAppMessage, inbound_id)
-        if msg:
-            contact = await session.get(Contact, msg.contact_id)
-            if contact:
-                contact_name = contact.name or contact.handle
-                contact_handle = contact.handle
-                relationship = getattr(contact, "relationship", "Friend") or "Friend"
+    if response is None and draft is None and outbound is None and inbound is None and not timeline:
+        raise HTTPException(404, "No recorded decision, draft, message or event for that identifier")
 
-    # 2. Gather correlated timeline events
-    corr_id = identifier if identifier.startswith("corr_") else f"corr_msg_{identifier}"
-    timeline = bus.get_recent(limit=30, correlation_id=corr_id)
+    contact_id = (
+        (response.contact_id if response else None)
+        or (draft.contact_id if draft else None)
+        or (outbound.contact_id if outbound else None)
+        or (inbound.contact_id if inbound else None)
+    )
+    contact = await session.get(Contact, contact_id) if contact_id else None
 
-    # If timeline had no events with this exact correlation ID, check if events exist for this action
-    if not timeline and auto_resp and auto_resp.inbound_message_id:
-        timeline = bus.get_recent(limit=30, correlation_id=f"corr_msg_{auto_resp.inbound_message_id}")
+    action_request_id = (
+        (response.action_request_id if response else None)
+        or (outbound.action_request_id if outbound else None)
+        or None
+    )
+    audit = await _audit_trail(session, action_request_id)
 
-    # Fallback to payload metadata if still Unknown
-    if contact_name == "Unknown" and timeline:
-        for e in timeline:
-            if e.payload and "contact_name" in e.payload and e.payload["contact_name"]:
-                contact_name = str(e.payload["contact_name"])
-            if e.payload and "handle" in e.payload and e.payload["handle"]:
-                contact_handle = str(e.payload["handle"])
-            if e.payload and "topic" in e.payload and e.payload["topic"]:
-                topic = str(e.payload["topic"])
+    if response is not None:
+        kind = "autonomous_response"
+    elif draft is not None:
+        kind = "draft"
+    elif outbound is not None:
+        kind = "outbound_message"
+    elif inbound is not None:
+        kind = "inbound_message"
+    else:
+        kind = "event_timeline_only"
 
-    return {
+    explanation = {
         "identifier": identifier,
-        "contact_name": contact_name,
-        "contact_handle": contact_handle,
-        "relationship": relationship,
-        "topic": topic,
-        "detected_tone": detected_tone,
-        "language": language,
-        "predicted_action": predicted_action,
-        "confidence": confidence,
-        "risk_level": risk_level,
-        "autonomy_mode": autonomy_mode,
-        "final_result": final_result,
-        "timeline": [
-            {
-                "id": e.id,
-                "time": e.timestamp,
-                "type": e.type.value if hasattr(e.type, "value") else str(e.type),
-                "source": e.source,
-                "status": e.status,
-                "summary": e.summary,
-            }
-            for e in timeline
-        ],
+        "kind": kind,
+        "contact_name": contact.name if contact else None,
+        "contact_handle": contact.handle if contact else None,
+        "relationship": contact.relationship if contact else None,
+        "incoming": (response.incoming if response else draft.incoming if draft else inbound.body if inbound else None),
+        "reply": (response.response if response else draft.draft if draft else outbound.body if outbound else None),
+        "decision": response.decision if response else ("suggest" if draft else None),
+        "decision_reasons": (response.decision_reasons if response else ([draft.rationale] if draft and draft.rationale else [])),
+        "action_type": response.action_type or None if response else None,
+        "risk_level": response.risk_level or None if response else None,
+        "risk_categories": response.risk_categories if response else [],
+        "autonomy_mode": response.autonomy_mode or None if response else None,
+        "communication_confidence": response.communication_confidence if response else None,
+        "model": response.model or None if response else None,
+        "draft_status": draft.status if draft else None,
+        "delivery": _delivery(response, outbound),
+        "audit_trail": audit,
+        "timeline": timeline,
+        # The event history is in memory: a restart empties it, and an empty
+        # timeline must not read as "nothing happened".
+        "timeline_note": "Event history is held in memory and is lost when ARIA restarts.",
     }
+    explanation["missing"] = sorted(
+        key
+        for key in ("contact_name", "decision", "risk_level", "autonomy_mode", "communication_confidence")
+        if explanation[key] is None
+    ) + ([] if audit else ["audit_trail"])
+    return explanation

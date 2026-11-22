@@ -20,7 +20,7 @@ export type Conversation = { id: string; title: string };
 export type Message = { id: string; role: "user" | "assistant"; content: string };
 
 /** The login token lives in localStorage; every request attaches it. */
-function authHeaders(): Record<string, string> {
+export function authHeaders(): Record<string, string> {
   const token =
     typeof window !== "undefined" ? localStorage.getItem("aria_token") : null;
   return token ? { Authorization: `Bearer ${token}` } : {};
@@ -250,27 +250,37 @@ export type AriaLiveEvent = {
   payload: Record<string, unknown>;
 };
 
+/**
+ * Why ARIA did something, read from stored records. Every field is null when
+ * nothing was recorded for it; `missing` names them. There are no defaults.
+ */
 export type JarvisExplanation = {
   identifier: string;
-  contact_name: string;
-  contact_handle: string;
-  relationship: string;
-  topic: string;
-  detected_tone: string;
-  language: string;
-  predicted_action: string;
-  confidence: number;
-  risk_level: string;
-  autonomy_mode: string;
-  final_result: string;
-  timeline: {
-    id: string;
-    time: string;
-    type: string;
-    source: string;
-    status: string;
-    summary: string;
-  }[];
+  kind: "autonomous_response" | "draft" | "outbound_message" | "inbound_message" | "event_timeline_only";
+  contact_name: string | null;
+  contact_handle: string | null;
+  relationship: string | null;
+  incoming: string | null;
+  reply: string | null;
+  decision: string | null;
+  decision_reasons: string[];
+  action_type: string | null;
+  risk_level: string | null;
+  risk_categories: string[];
+  autonomy_mode: string | null;
+  communication_confidence: number | null;
+  model: string | null;
+  draft_status: string | null;
+  delivery: {
+    status: string | null;
+    detail: string | null;
+    confirmed_by_transport: boolean;
+    sent_at: string | null;
+  };
+  audit_trail: { event: string; detail: string; time: string }[];
+  timeline: { id: string; time: string; type: string; source: string; status: string; summary: string }[];
+  timeline_note: string;
+  missing: string[];
 };
 
 export type WaAutonomousResponse = {
@@ -902,28 +912,4 @@ export const api = {
 
   getJarvisExplanation: (identifier: string) =>
     request<JarvisExplanation>(`/events/explanation/${encodeURIComponent(identifier)}`),
-
-  subscribeEvents: (
-    onEvent: (evt: AriaLiveEvent) => void,
-    onError?: (err: Event) => void
-  ): (() => void) => {
-    if (typeof window === "undefined" || !("EventSource" in window)) {
-      return () => {};
-    }
-    const es = new EventSource(`${API_URL}/events`);
-    es.onmessage = (e) => {
-      try {
-        const data = JSON.parse(e.data) as AriaLiveEvent;
-        onEvent(data);
-      } catch (err) {
-        console.warn("Failed to parse SSE event data:", err);
-      }
-    };
-    if (onError) {
-      es.onerror = onError;
-    }
-    return () => {
-      es.close();
-    };
-  },
 };

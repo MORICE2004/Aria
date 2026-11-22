@@ -42,7 +42,22 @@ def test_telegram_webhook_secret_rejection(client: TestClient) -> None:
         settings.telegram_webhook_secret = ""
 
 
-def test_telegram_webhook_ingest_and_deduplication(client: TestClient) -> None:
+SECRET = "telegram-webhook-secret-for-tests"
+
+
+@pytest.fixture
+def telegram_secret():
+    """The webhook refuses every update without a configured secret, so the
+    ingestion tests configure one and present it, as Telegram would."""
+    settings = get_settings()
+    settings.telegram_webhook_secret = SECRET
+    yield {"x-telegram-bot-api-secret-token": SECRET}
+    settings.telegram_webhook_secret = ""
+
+
+def test_telegram_webhook_ingest_and_deduplication(
+    client: TestClient, telegram_secret
+) -> None:
     update_payload = {
         "update_id": 10001,
         "message": {
@@ -63,17 +78,17 @@ def test_telegram_webhook_ingest_and_deduplication(client: TestClient) -> None:
     }
 
     # First ingest
-    response = client.post("/telegram/webhook", json=update_payload)
+    response = client.post("/telegram/webhook", json=update_payload, headers=telegram_secret)
     assert response.status_code == 200
     assert response.json()["ingested"] is True
 
     # Duplicate message ingest should be skipped
-    dup_response = client.post("/telegram/webhook", json=update_payload)
+    dup_response = client.post("/telegram/webhook", json=update_payload, headers=telegram_secret)
     assert dup_response.status_code == 200
     assert dup_response.json()["ingested"] is False
 
 
-def test_telegram_webhook_media_parsing(client: TestClient) -> None:
+def test_telegram_webhook_media_parsing(client: TestClient, telegram_secret) -> None:
     voice_update = {
         "update_id": 10002,
         "message": {
@@ -84,7 +99,7 @@ def test_telegram_webhook_media_parsing(client: TestClient) -> None:
             "voice": {"file_id": "voice_123", "duration": 5},
         },
     }
-    response = client.post("/telegram/webhook", json=voice_update)
+    response = client.post("/telegram/webhook", json=voice_update, headers=telegram_secret)
     assert response.status_code == 200
     assert response.json()["ingested"] is True
 

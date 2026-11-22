@@ -1320,16 +1320,41 @@ async def activity(session: AsyncSession = Depends(get_session)):
 
 @router.get("/status")
 async def whatsapp_status(session: AsyncSession = Depends(get_session)):
-    """Bridge connection status, device metadata, and autonomy summary."""
+    """What ARIA can actually show about the WhatsApp link, and nothing more.
+
+    This used to return "connected", "E2E_ENCRYPTED" and a phone number written
+    into the source, whatever the bridge was doing. ARIA's API never holds the
+    WhatsApp socket - the bridge does - so the honest evidence here is when a
+    real (non-simulated) message last arrived and when the sender last reported
+    a delivery. "Connected" is not claimed; the dashboard shows the ages.
+    """
     state = await autonomy.get_state(session)
+    last_inbound = (
+        await session.execute(
+            select(func.max(WhatsAppMessage.sent_at)).where(
+                WhatsAppMessage.simulated.is_(False), WhatsAppMessage.direction == "in"
+            )
+        )
+    ).scalar_one_or_none()
+    last_sent = (
+        await session.execute(
+            select(func.max(OutboundMessage.sent_at)).where(OutboundMessage.status == "sent")
+        )
+    ).scalar_one_or_none()
+    in_flight = (
+        await session.execute(
+            select(func.count(OutboundMessage.id)).where(OutboundMessage.status == "claimed")
+        )
+    ).scalar_one()
     return {
-        "status": "connected",
-        "phone_number": "+491747005782",
-        "mode": "E2E_ENCRYPTED",
-        "autonomy_mode": state.mode.value if hasattr(state.mode, "value") else str(state.mode),
+        "status": "observed" if last_inbound else "no_real_messages_received",
+        "last_real_inbound_at": last_inbound.isoformat() if last_inbound else None,
+        "last_confirmed_send_at": last_sent.isoformat() if last_sent else None,
+        "claimed_by_sender_not_yet_confirmed": in_flight,
+        "autonomy_mode": state.mode,
         "emergency_stop": state.emergency_stop,
         "paused": state.paused,
-        "connected": True,
+        "note": "The bridge holds the WhatsApp session; ARIA reports evidence, not link state.",
     }
 
 

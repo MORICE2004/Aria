@@ -12,10 +12,10 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import {
   api,
-  API_URL,
   type AriaLiveEvent,
   type JarvisExplanation,
 } from "@/lib/api";
+import { subscribeToEvents } from "@/lib/events";
 import {
   amplitudeMonitor,
   defaultVoiceProvider,
@@ -176,6 +176,9 @@ export default function LiveStateTacticalHudPage() {
   // ── Jarvis Explanation Modal ──
   const [selectedExplanation, setSelectedExplanation] = useState<JarvisExplanation | null>(null);
   const [isLoadingExplanation, setIsLoadingExplanation] = useState<boolean>(false);
+  // Set when an explanation could not be loaded, and shown as-is. This case
+  // used to be filled with an invented contact, confidence and delivery.
+  const [explanationError, setExplanationError] = useState<string | null>(null);
 
   // ── Notifications Banner ──
   const [notificationBanner, setNotificationBanner] = useState<string | null>(null);
@@ -355,41 +358,22 @@ export default function LiveStateTacticalHudPage() {
     const firstPoll = setTimeout(pollBackendData, 0);
     const pollTimer = setInterval(pollBackendData, 10000);
 
-    const sseUrl = `${API_URL}/events`;
-    let eventSource: EventSource | null = null;
-
-    try {
-      eventSource = new EventSource(sseUrl);
-
-      eventSource.onopen = () => {
-        setIsBackendOnline(true);
-        setIsStale(false);
-        setCoreState("idle");
-      };
-
-      eventSource.onmessage = (e) => {
+    // Authenticated fetch stream: EventSource cannot send the login header,
+    // so with a password set it could only ever get 401.
+    eventSourceUnsubRef.current = subscribeToEvents({
+      onEvent: (liveEvent) => {
         setLastHeartbeat(Date.now());
-        setIsStale(false);
-        try {
-          const liveEvent: AriaLiveEvent = JSON.parse(e.data);
-          handleEventToCoreState(liveEvent);
-        } catch {
-          // heartbeat keepalive
+        handleEventToCoreState(liveEvent);
+      },
+      onState: (state) => {
+        if (state === "live") {
+          setIsBackendOnline(true);
+          setIsStale(false);
+        } else if (state === "stale" || state === "unauthorized") {
+          setIsStale(true);
         }
-      };
-
-      eventSource.onerror = () => {
-        setIsStale(true);
-      };
-    } catch {
-      // EventSource refused to open at all. Reported a tick later, like the
-      // first poll above, so the effect itself never sets state while running.
-      setTimeout(() => setIsStale(true), 0);
-    }
-
-    eventSourceUnsubRef.current = () => {
-      if (eventSource) eventSource.close();
-    };
+      },
+    });
 
     return () => {
       clearTimeout(firstPoll);
@@ -630,54 +614,39 @@ export default function LiveStateTacticalHudPage() {
     setIsLoadingExplanation(true);
     setSelectedExplanation(null);
 
+    setExplanationError(null);
     try {
       const data = await api.getJarvisExplanation(id);
       setSelectedExplanation(data);
-    } catch {
-      setSelectedExplanation({
-        identifier: id,
-        contact_name: badge === "WHATSAPP" ? "John Doe" : "System Agent",
-        contact_handle: "+1 (555) 0192",
-        relationship: "Colleague / Engineering",
-        topic: "Sprint Demo & API Sync",
-        detected_tone: "Casual / High Directness",
-        language: "English",
-        predicted_action: "autonomous_reply",
-        confidence: 0.94,
-        risk_level: "low",
-        autonomy_mode: "Level 3 Semi-Autonomous",
-        final_result: fallbackText || "Action executed within behavioral guardrails",
-        timeline: [
-          {
-            id: "tl_1",
-            time: "14:02:49Z",
-            type: "INGRESS",
-            source: "whatsapp",
-            status: "RECEIVED",
-            summary: "Incoming transmission parsed",
-          },
-          {
-            id: "tl_2",
-            time: "14:02:49Z",
-            type: "RETRIEVAL",
-            source: "memory",
-            status: "RECALLED",
-            summary: "4 relevant contextual vector memories retrieved",
-          },
-          {
-            id: "tl_3",
-            time: "14:02:50Z",
-            type: "DELIVERY",
-            source: "gateway",
-            status: "DELIVERED",
-            summary: "Delivered within nominal confidence threshold",
-          },
-        ],
-      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setExplanationError(
+        /not found|No recorded/i.test(message)
+          ? `ARIA has no recorded decision, delivery or audit trail for "${fallbackText || badge}".`
+          : `The explanation could not be loaded: ${message}`,
+      );
     } finally {
       setIsLoadingExplanation(false);
     }
   };
+
+  const closeExplanation = () => {
+    setSelectedExplanation(null);
+    setExplanationError(null);
+  };
+
+  /** The modal's fields, each null when nothing was recorded for it. */
+  const explanationFields = (e: JarvisExplanation): [string, string | null][] => [
+    ["Contact", e.contact_name],
+    ["Relationship", e.relationship],
+    ["Decision", e.decision],
+    ["Risk", e.risk_level],
+    ["Autonomy mode", e.autonomy_mode],
+    [
+      "Voice confidence",
+      e.communication_confidence === null ? null : `${Math.round(e.communication_confidence * 100)}%`,
+    ],
+  ];
 
   // Helper styles based on coreState
   const getCoreColorStyles = () => {
@@ -2172,68 +2141,93 @@ export default function LiveStateTacticalHudPage() {
       {/* ─────────────────────────────────────────────────────────────
           JARVIS OPERATIONAL EXPLANATION MODAL
       ───────────────────────────────────────────────────────────── */}
-      {selectedExplanation && (
+      {(selectedExplanation || explanationError) && (
         <div
-          onClick={() => setSelectedExplanation(null)}
+          onClick={closeExplanation}
           className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
         >
           <div
+            role="dialog"
+            aria-label="Why ARIA did this"
             onClick={(e) => e.stopPropagation()}
-            className="hud-bracket bg-surface-container-low border border-primary-container/60 p-5 rounded-lg max-w-lg w-full font-mono text-xs text-on-surface shadow-[0_0_30px_rgba(0,242,254,0.25)] space-y-3"
+            className="hud-bracket bg-surface-container-low border border-primary-container/60 p-5 rounded-lg max-w-lg w-full font-mono text-xs text-on-surface shadow-[0_0_30px_rgba(0,242,254,0.25)] space-y-3 max-h-[85vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between border-b border-outline-variant/30 pb-2">
               <div className="flex items-center gap-2 text-primary font-bold text-sm">
                 <span className="material-symbols-outlined text-primary-container text-base">psychology</span>
-                <span>JARVIS OPERATIONAL EXPLANATION</span>
+                <span>WHY ARIA DID THIS</span>
               </div>
-              <button
-                onClick={() => setSelectedExplanation(null)}
-                className="text-outline hover:text-white"
-              >
+              <button aria-label="Close" onClick={closeExplanation} className="text-outline hover:text-white">
                 ✕
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 text-[11px]">
-              <div>
-                <span className="text-outline-variant uppercase">Contact:</span>{" "}
-                <span className="text-white font-semibold">{selectedExplanation.contact_name}</span>
-              </div>
-              <div>
-                <span className="text-outline-variant uppercase">Relationship:</span>{" "}
-                <span className="text-secondary">{selectedExplanation.relationship}</span>
-              </div>
-              <div>
-                <span className="text-outline-variant uppercase">Topic:</span>{" "}
-                <span className="text-white">{selectedExplanation.topic}</span>
-              </div>
-              <div>
-                <span className="text-outline-variant uppercase">Confidence:</span>{" "}
-                <span className="text-primary-container font-semibold">
-                  {Math.round(selectedExplanation.confidence * 100)}%
-                </span>
-              </div>
-              <div>
-                <span className="text-outline-variant uppercase">Tone:</span>{" "}
-                <span className="text-white">{selectedExplanation.detected_tone}</span>
-              </div>
-              <div>
-                <span className="text-outline-variant uppercase">Autonomy Mode:</span>{" "}
-                <span className="text-tertiary-fixed-dim">{selectedExplanation.autonomy_mode}</span>
-              </div>
-            </div>
+            {explanationError && <p className="text-tertiary-fixed-dim">{explanationError}</p>}
 
-            <div className="p-2.5 rounded bg-surface-container-lowest border border-outline-variant/40 space-y-1">
-              <div className="text-[10px] text-outline-variant uppercase">Final Result &amp; Audit Trace:</div>
-              <div className="text-primary-container">{selectedExplanation.final_result}</div>
-            </div>
+            {selectedExplanation && (
+              <>
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  {explanationFields(selectedExplanation).map(([label, value]) => (
+                    <div key={label}>
+                      <span className="text-outline-variant uppercase">{label}:</span>{" "}
+                      <span className={value === null ? "text-outline italic" : "text-white"}>
+                        {value ?? "not recorded"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                {selectedExplanation.reply && (
+                  <div className="p-2 rounded bg-surface-container text-[11px]">
+                    <div className="text-outline-variant uppercase text-[10px]">Reply</div>
+                    <div className="text-white">{selectedExplanation.reply}</div>
+                  </div>
+                )}
+
+                {selectedExplanation.decision_reasons.length > 0 && (
+                  <ul className="list-disc pl-4 text-[11px] text-on-surface-variant">
+                    {selectedExplanation.decision_reasons.map((reason) => (
+                      <li key={reason}>{reason}</li>
+                    ))}
+                  </ul>
+                )}
+
+                <div className="p-2.5 rounded bg-surface-container-lowest border border-outline-variant/40 space-y-1">
+                  <div className="text-[10px] text-outline-variant uppercase">Delivery</div>
+                  <div className="text-primary-container">
+                    {selectedExplanation.delivery.status ?? "no delivery recorded"}
+                    {selectedExplanation.delivery.status &&
+                      !selectedExplanation.delivery.confirmed_by_transport &&
+                      " (not confirmed by the WhatsApp sender)"}
+                  </div>
+                  {selectedExplanation.delivery.detail && (
+                    <div className="text-outline">{selectedExplanation.delivery.detail}</div>
+                  )}
+                </div>
+
+                <div className="space-y-1">
+                  <div className="text-[10px] text-outline-variant uppercase">Audit trail</div>
+                  {selectedExplanation.audit_trail.length === 0 ? (
+                    <div className="text-outline italic">No audit events recorded.</div>
+                  ) : (
+                    selectedExplanation.audit_trail.map((entry) => (
+                      <div key={`${entry.time}-${entry.event}`} className="text-[11px]">
+                        <span className="text-outline-variant">{entry.time.slice(11, 19)}</span>{" "}
+                        <span className="text-primary">{entry.event}</span> {entry.detail}
+                      </div>
+                    ))
+                  )}
+                  <div className="text-[10px] text-outline">{selectedExplanation.timeline_note}</div>
+                </div>
+              </>
+            )}
 
             <div className="flex justify-end pt-2">
               <button
-                onClick={() => setSelectedExplanation(null)}
+                onClick={closeExplanation}
                 className="px-3 py-1 bg-primary-container text-black font-bold rounded text-xs"
               >
-                CLOSE AUDIT
+                CLOSE
               </button>
             </div>
           </div>

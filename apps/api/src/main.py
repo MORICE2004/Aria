@@ -220,11 +220,14 @@ def create_app() -> FastAPI:
     # Public: exposes only a private-LAN address, so the phone can find ARIA
     # before the user has logged in.
     app.include_router(connect.router)
-    # Real-time event streaming for Tactical and Mobile HUD
-    app.include_router(events.router)
     # Protected: everything with personal data requires a valid token
     # (require_auth is a no-op while ARIA_PASSWORD is unset — dev mode).
     protected = [Depends(require_auth)]
+    # The event stream carries contact names, message previews and decision
+    # timelines, and will carry trading state. It was mounted public, so anyone
+    # who could reach port 8000 could read it. The dashboard now reads it with
+    # an authenticated fetch stream, because EventSource cannot send a header.
+    app.include_router(events.router, dependencies=protected)
     app.include_router(chat.router, dependencies=protected)
     app.include_router(memory.router, dependencies=protected)
     app.include_router(actions.router, dependencies=protected)
