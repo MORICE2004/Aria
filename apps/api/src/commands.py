@@ -73,6 +73,19 @@ BRIEFING = _command(
     r"catch\s+me\s+up",
 )
 
+# "How are all three bots doing?" - answered from the bots' own status files
+# by the trading supervisor, never by a model, so no number can be invented.
+BOTS_STATUS_EN = _command(
+    r"how\s+are\s+(?:all\s+)?(?:the\s+|my\s+)?(?:three\s+|3\s+)?(?:trading\s+)?bots(?:\s+doing)?",
+    r"(?:show\s+me\s+)?(?:the\s+)?(?:trading\s+)?bots?\s+status",
+    r"status\s+(?:of\s+)?(?:all|the\s+bots|all\s+bots)",
+    r"how\s+is\s+(?:the\s+)?(?:trading|paper\s+trading|experiment)\s+(?:doing|going)",
+)
+BOTS_STATUS_SW = _command(
+    r"(?:nipe\s+|niambie\s+)?hali\s+ya\s+(?:ma)?bots?(?:\s+(?:zote|tatu))?",
+    r"(?:ma)?bots?\s+(?:zote\s+|tatu\s+)?(?:zinaendeleaje|zinaendelea\s+vipi|ziko\s+vipi)",
+)
+
 WHY_SENT = _command(
     r"why\s+did\s+you\s+(?:send|say|reply|write)\s*(?:that|it|this)?",
     r"why\s+that\s+reply",
@@ -245,6 +258,10 @@ async def handle(
 
     if BRIEFING.match(message):
         return Handled(await _briefing(session), "briefing")
+    if BOTS_STATUS_EN.match(message):
+        return Handled(_bots_status("en"), "bots_status")
+    if BOTS_STATUS_SW.match(message):
+        return Handled(_bots_status("sw"), "bots_status")
     if WHY_SENT.match(message):
         return Handled(await _why_sent(session), "explain_send")
     if STOP.match(message):
@@ -255,6 +272,81 @@ async def handle(
         return Handled(_resume_instructions(), "resume_refused")
     return None
 
+
+
+def _bots_status(language: str) -> str:
+    """The three PAPER bots, as their own status files report them right now.
+
+    Every figure is read from a bot's status file through the trading
+    supervisor's adapters. Where a bot reported nothing, the answer says so -
+    "not connected / no data" - rather than showing an opening USD 100 as if it
+    were a live wallet.
+    """
+    from datetime import datetime, timezone
+
+    from src.core.when import local_zone
+    from src.trading import registry as registry_module
+    from src.trading.contract import BOT_IDS
+    from src.trading.ingest import assess
+    from src.trading.performance import combined, wallet_result
+
+    now = datetime.now(timezone.utc)
+    stamp = now.astimezone(local_zone()).strftime("%H:%M EAT")
+    sw = language == "sw"
+    reg = registry_module.load()
+    if not reg.bots:
+        return (
+            "Sijaunganishwa na bot yoyote: hakuna orodha ya bots kwenye kompyuta hii "
+            "(trading.registry.local.json)."
+            if sw else
+            "I am not connected to any bot: there is no trading registry on this "
+            "machine (trading.registry.local.json)."
+        )
+
+    readings = {b: assess(e, now) for b, e in reg.bots.items()}
+    lines = [f"Hali ya bots saa {stamp} (PAPER pekee):" if sw else f"Bots as of {stamp} (PAPER only):"]
+    for bot_id in BOT_IDS:
+        reading = readings.get(bot_id)
+        if reading is None:
+            lines.append(f"- {bot_id}: " + ("haipo kwenye orodha" if sw else "not registered"))
+            continue
+        result = wallet_result(reading.snapshot.wallet) if reading.snapshot and reading.snapshot.wallet else None
+        if result is None or result.equity_usd is None:
+            if reading.status.value in ("NO_DATA", "NOT_CONFIGURED"):
+                what = "haijaunganishwa / hakuna data" if sw else "not connected / no data received"
+            else:
+                what = reading.status.value + " - " + reading.detail
+            lines.append(f"- {bot_id}: {what}")
+            continue
+        fresh = reading.usable_for_totals
+        trades = (
+            (f"biashara {result.ideas_closed} zimefungwa" if sw else f"{result.ideas_closed} closed")
+            if result.ideas_closed
+            else ("hakuna biashara iliyofungwa" if sw else "no closed trades")
+        )
+        lines.append(
+            f"- {bot_id}: USD {result.equity_usd:.2f} ({result.return_pct:+.2f}%), "
+            f"{reading.status.value}, {trades}"
+            + ("" if fresh else (" - HAITUMIKI kwenye jumla" if sw else " - not counted in the total"))
+        )
+
+    total = combined(readings, BOT_IDS)
+    if total.complete:
+        lines.append(
+            (f"Jumla: USD {total.equity_usd:.2f} kati ya USD 300 ({total.return_pct:+.2f}%)." if sw else
+             f"Combined: USD {total.equity_usd:.2f} against USD 300 ({total.return_pct:+.2f}%).")
+        )
+    else:
+        names = ", ".join(sorted(total.missing))
+        lines.append(
+            f"Jumla haijakamilika - inakosa: {names}." if sw else
+            f"No combined total: incomplete without {names}."
+        )
+    lines.append(
+        "Takwimu zote zinatoka kwenye faili za bots zenyewe." if sw else
+        "Every figure comes from the bots' own status files."
+    )
+    return "\n".join(lines)
 
 async def _briefing(session: AsyncSession) -> str:
     from src.proactive import briefing as briefing_service

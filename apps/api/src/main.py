@@ -38,6 +38,7 @@ from src.routers import (
     style,
     tasks,
     telegram,
+    trading,
     webhooks,
     whatsapp,
     instagram,
@@ -81,6 +82,15 @@ async def lifespan(app: FastAPI):
 
         start_email_worker(poll_seconds=settings.email_poll_interval_seconds)
         started.append(stop_email_worker)
+
+    if settings.trading_poller_enabled:
+        # Observation only: reads the three bots' status files. It cannot
+        # start, stop or signal a bot.
+        from src.db import SessionMaker
+        from src.trading.store import start_poller, stop_poller
+
+        start_poller(SessionMaker, interval=settings.trading_poll_seconds)
+        started.append(stop_poller)
 
     from src.core.events import AriaEventType, emit_event
 
@@ -245,6 +255,7 @@ def create_app() -> FastAPI:
     app.include_router(research.router, dependencies=protected)
     app.include_router(mcp.router, dependencies=protected)
     app.include_router(browser.router, dependencies=protected)
+    app.include_router(trading.router, dependencies=protected)
     app.include_router(webhooks.router)
     app.include_router(telegram.router)
     app.include_router(instagram.router)

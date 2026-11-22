@@ -1,0 +1,111 @@
+{
+  "schema_version": 1,
+  "experiment_id": "COMMISSIONING-FIXTURE-001",
+  "bot_id": "gold_copier",
+  "run_segment_id": "c360be787e66a5ab",
+  "commit": "81eb65fd909ade58ae27c6ff6cd9ae556a7ac31a",
+  "code_hash": "48bd20ec1802dd86",
+  "strategy_hash": "48bd20ec1802dd86",
+  "config_hash": "c360be787e66a5ab",
+  "risk_policy_version": "PAPER_ADAPTIVE_V2",
+  "policy_hash": "fd175aaea9e45814",
+  "mode": "PAPER",
+  "execution_kind": "SIMULATED",
+  "market_data_kind": "REAL_MT5",
+  "qualification_status": "EXPERIMENTAL_UNVALIDATED",
+  "generated_utc": "2026-11-22T15:36:13+00:00",
+  "window": {
+    "start_utc": "2026-11-22T00:00:00+00:00",
+    "end_utc": "2026-11-22T21:00:00+00:00"
+  },
+  "health": {
+    "process_state": "STOPPED",
+    "last_quote_utc": null,
+    "quote_age_s": null,
+    "feed_state": "NO_QUOTE",
+    "block_reason": "operator pause: commissioning drill",
+    "unresolved_triggers": []
+  },
+  "wallet": {
+    "book": "MAIN",
+    "risk_policy_version": "PAPER_ADAPTIVE_V2",
+    "official": true,
+    "initial_equity_usd": 100.0,
+    "balance_usd": 100.0,
+    "realized_pnl_net_usd": 0.0,
+    "fees_usd": 0.0,
+    "swap_usd": 0.0,
+    "modelled_slippage_usd": null,
+    "modelled_slippage_note": "embedded in every simulated fill price",
+    "peak_equity_usd": null,
+    "halt_latch": null,
+    "currency_basis": "USD",
+    "account_currency_native": null,
+    "usd_rate": null,
+    "equity_usd": null,
+    "unrealized_pnl_net_usd": null,
+    "margin_usd": null,
+    "equity_drawdown": null,
+    "equity_null_reason": "no account data, unknown currency conversion or unpriced position(s)",
+    "unpriced_positions": []
+  },
+  "exposure": {
+    "positions": 0,
+    "pending_orders": 0
+  },
+  "results": {
+    "official": {
+      "ideas": 0,
+      "closed": 0,
+      "open": 0,
+      "win_rate": "N/A",
+      "profit_factor": "N/A",
+      "net_realized_r": "N/A"
+    },
+    "by_source": {}
+  },
+  "rejections": [],
+  "reference": {
+    "label": "FIXED_0_5_REFERENCE - diagnostic, NOT part of the official USD 300 total",
+    "wallet": {
+      "book": "REF",
+      "risk_policy_version": "FIXED_0_5_REFERENCE",
+      "official": false,
+      "initial_equity_usd": 100.0,
+      "balance_usd": 100.0,
+      "realized_pnl_net_usd": 0.0,
+      "fees_usd": 0.0,
+      "swap_usd": 0.0,
+      "modelled_slippage_usd": null,
+      "modelled_slippage_note": "embedded in every simulated fill price",
+      "peak_equity_usd": null,
+      "halt_latch": null,
+      "currency_basis": "USD",
+      "account_currency_native": null,
+      "usd_rate": null,
+      "equity_usd": null,
+      "unrealized_pnl_net_usd": null,
+      "margin_usd": null,
+      "equity_drawdown": null,
+      "equity_null_reason": "no account data, unknown currency conversion or unpriced position(s)",
+      "unpriced_positions": []
+    },
+    "results": {
+      "ideas": 0,
+      "closed": 0,
+      "open": 0,
+      "win_rate": "N/A",
+      "profit_factor": "N/A",
+      "net_realized_r": "N/A"
+    }
+  },
+  "cost_model": {
+    "commission_usd_per_lot_side": 0.0,
+    "limit_through_price": 0.1,
+    "provenance": "declared assumptions, not verified execution",
+    "slippage_points": 10,
+    "spread": "real bid/ask at decision and on every trigger",
+    "swap": "NOT_MODELLED",
+    "version": "COST_V1"
+  }
+}

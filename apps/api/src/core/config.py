@@ -87,6 +87,13 @@ class Settings(BaseSettings):
     proactive_enabled: bool = True
     proactive_interval_seconds: float = 300.0
 
+    # --- Trading supervisor (observation only) ---
+    # Reads the three PAPER bots' status files listed in the machine-local
+    # trading.registry.local.json. With no registry it observes nothing and
+    # says so. Five seconds is the directive's target cadence.
+    trading_poller_enabled: bool = True
+    trading_poll_seconds: float = 5.0
+
     # --- Incoming email via IMAP (read-only inbox) ---
     # Gmail: imap.gmail.com, same address + App Password as SMTP.
     imap_host: str = ""

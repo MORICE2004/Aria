@@ -1,0 +1,29 @@
+{
+  "_comment": "Copy to trading.registry.local.json (git-ignored) and set this machine's absolute paths. ARIA only READS these files. status_path null = not yet configured, shown as NOT_CONFIGURED.",
+  "bots": [
+    {
+      "bot_id": "gold_copier",
+      "adapter": "copier_v1",
+      "repository": "MORICE2004/gold-copier",
+      "experiment_id": "GC-PAPER100-2026W48",
+      "status_path": "C:/path/to/gold-copier/data/exports/GC-PAPER100-2026W48/status.json",
+      "stale_after_s": 120
+    },
+    {
+      "bot_id": "gold_bot",
+      "adapter": "goldbot_v1",
+      "repository": "MORICE2004/My-Gold-Trading-BOT",
+      "experiment_id": "GOLDBOT-PAPER100-2026W48",
+      "status_path": "D:/path/to/goldbot-paper/GOLDBOT-PAPER100-2026W48/exports/status.json",
+      "stale_after_s": 120
+    },
+    {
+      "bot_id": "multi_market_edge",
+      "adapter": "edge_v1",
+      "repository": "MORICE2004/AI-MultiMarket-Edge-Lab",
+      "experiment_id": "paper100-20261123",
+      "status_path": "C:/path/to/edge-lab/data/runtime/paper100/paper100-20261123/status.json",
+      "stale_after_s": 240
+    }
+  ]
+}

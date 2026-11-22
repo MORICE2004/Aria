@@ -885,3 +885,43 @@ class BehavioralHabit(Base):
     recency_weight: Mapped[float] = mapped_column(Float, default=1.0)
     confidence: Mapped[float] = mapped_column(Float, default=0.5)
     last_observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+# ============================================================================
+# Trading supervisor (observation only)
+# ============================================================================
+
+class TradingSnapshot(Base):
+    """One recorded reading of one bot's status file.
+
+    Durable, so a restart of ARIA does not erase what the bots reported, and a
+    phone that was offline can be shown the history it missed. A new row is
+    written only when the file's content or ARIA's verdict on it changes:
+    re-reading an unchanged file every five seconds adds nothing.
+
+    Three clocks, never conflated: `source_time` is the bot's own heartbeat,
+    `observed_at` is when ARIA read the file, `created_at` is when this row
+    was written. Freshness is judged on `source_time` alone.
+
+    Money is stored as text so a Decimal survives the round trip exactly.
+    `raw` is the bot's document with credential-like keys removed; it is
+    evidence, and nothing ever executes or interprets it.
+    """
+
+    __tablename__ = "trading_snapshots"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    bot_id: Mapped[str] = mapped_column(String(40), index=True)
+    experiment_id: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
+    # LIVE | STOPPED | STALE | FIXTURE | INVALID | NO_DATA | ...
+    status: Mapped[str] = mapped_column(String(30), index=True)
+    detail: Mapped[str] = mapped_column(String(400), default="")
+    digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    equity_usd: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    counts_toward_total: Mapped[bool] = mapped_column(Boolean, default=False)
+    critical_problems: Mapped[list] = mapped_column(JSON, default=list)
+    snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    raw: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

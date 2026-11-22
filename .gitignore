@@ -56,3 +56,6 @@ backups/
 *.bak
 cloudflared.exe
 scratch/
+
+# Trading supervisor: this machine's bot paths (see trading.registry.example.json)
+trading.registry.local.json
