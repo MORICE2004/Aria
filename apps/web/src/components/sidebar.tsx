@@ -25,6 +25,7 @@ import {
   Send,
   ShieldCheck,
   Smartphone,
+  TrendingUp,
   type LucideIcon,
 } from "lucide-react";
 
@@ -33,6 +34,7 @@ import {
 // over ARIA was the one that 404'd.
 const NAV_ITEMS: { label: string; href: string; icon: LucideIcon }[] = [
   { label: "Home", href: "/", icon: Home },
+  { label: "Trading", href: "/trading", icon: TrendingUp },
   { label: "Chat", href: "/chat", icon: MessageSquare },
   { label: "Memory", href: "/memory", icon: Brain },
   { label: "Style", href: "/style", icon: PenLine },

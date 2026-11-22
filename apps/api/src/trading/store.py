@@ -103,7 +103,7 @@ def _announce(reading: Reading, before: str | None) -> None:
 
 
 async def poll_once(session: AsyncSession, now: datetime | None = None) -> dict[str, Reading]:
-    """Read every registered bot once, store what changed, return the readings."""
+    """Read every registered bot once, store what changed, evaluate incidents and auto-recovery."""
     now = now or datetime.now(timezone.utc)
     reg = registry_module.load()
     readings: dict[str, Reading] = {}
@@ -115,7 +115,32 @@ async def poll_once(session: AsyncSession, now: datetime | None = None) -> dict[
         except Exception:  # noqa: BLE001 - one bot's bad write must not stop the others
             await session.rollback()
             logger.exception("Could not record a reading for %s", bot_id)
+
+    # 1. Evaluate durable incidents and alerts
+    try:
+        from src.trading.incidents import evaluate_all_incidents
+        await evaluate_all_incidents(session, readings, now)
+    except Exception:
+        logger.exception("Error evaluating trading incidents")
+
+    # 2. Check autonomous keep-alive / auto-recovery for dead bots (Step 6)
+    try:
+        from src.trading.recovery import attempt_auto_recovery
+        for reading in readings.values():
+            if reading.status in (Status.STALE, Status.STOPPED):
+                await attempt_auto_recovery(session, reading, now)
+    except Exception:
+        logger.exception("Error in trading auto-recovery evaluation")
+
+    # 3. Check and dispatch scheduled WhatsApp reports (06:00, 13:00, 18:00 EAT)
+    try:
+        from src.trading.reports import check_and_dispatch_scheduled_reports
+        await check_and_dispatch_scheduled_reports(session, now)
+    except Exception:
+        logger.exception("Error in scheduled trading reports check")
+
     return readings
+
 
 
 class Poller:

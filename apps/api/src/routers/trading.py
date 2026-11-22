@@ -135,3 +135,81 @@ async def bot_history(
         }
         for r in rows
     ]
+
+
+@router.get("/incidents")
+async def list_incidents(
+    status: str | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    session: AsyncSession = Depends(get_session),
+):
+    """List durable trading incidents and recovery actions."""
+    from src.models import TradingIncident
+    stmt = select(TradingIncident).order_by(TradingIncident.created_at.desc()).limit(limit)
+    if status:
+        stmt = stmt.where(TradingIncident.status == status.upper())
+    incidents = (await session.execute(stmt)).scalars().all()
+    return [
+        {
+            "id": inc.id,
+            "incident_number": inc.incident_number,
+            "bot_id": inc.bot_id,
+            "experiment_id": inc.experiment_id,
+            "cause": inc.cause,
+            "severity": inc.severity,
+            "status": inc.status,
+            "summary": inc.summary,
+            "detail": inc.detail,
+            "recovery_action": inc.recovery_action,
+            "opened_at": inc.opened_at.isoformat() if inc.opened_at else None,
+            "acknowledged_at": inc.acknowledged_at.isoformat() if inc.acknowledged_at else None,
+            "resolved_at": inc.resolved_at.isoformat() if inc.resolved_at else None,
+            "created_at": inc.created_at.isoformat() if inc.created_at else None,
+        }
+        for inc in incidents
+    ]
+
+
+@router.post("/reports/dispatch")
+async def dispatch_report(
+    title: str = "On-Demand Report",
+    session: AsyncSession = Depends(get_session),
+):
+    """Trigger an immediate report dispatch to Morice's WhatsApp."""
+    from src.trading.reports import generate_and_dispatch_report
+    text, outbound_id = await generate_and_dispatch_report(session, title=title)
+    return {
+        "status": "queued" if outbound_id else "failed",
+        "outbound_id": outbound_id,
+        "report_preview": text,
+    }
+
+
+@router.get("/audit")
+async def list_trading_audit(
+    limit: int = Query(default=50, ge=1, le=200),
+    session: AsyncSession = Depends(get_session),
+):
+    """List recent trading supervisor audit and recovery events."""
+    from src.models import AuditEvent
+    stmt = (
+        select(AuditEvent)
+        .where(
+            (AuditEvent.event.like("%auto_recovery%")) | (AuditEvent.event.like("%trading%"))
+        )
+        .order_by(AuditEvent.timestamp.desc())
+        .limit(limit)
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    return [
+        {
+            "id": r.id,
+            "event": r.event,
+            "action_request_id": r.action_request_id,
+            "detail": r.detail,
+            "timestamp": r.timestamp.isoformat() if r.timestamp else None,
+        }
+        for r in rows
+    ]
+
+

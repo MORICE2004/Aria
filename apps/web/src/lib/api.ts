@@ -912,4 +912,90 @@ export const api = {
 
   getJarvisExplanation: (identifier: string) =>
     request<JarvisExplanation>(`/events/explanation/${encodeURIComponent(identifier)}`),
+
+  // Trading Supervisor endpoints
+  getTradingOverview: () => request<TradingOverview>("/trading/overview"),
+  getTradingIncidents: (status?: string) =>
+    request<TradingIncident[]>(`/trading/incidents${status ? `?status=${status}` : ""}`),
+  getTradingAudit: (limit = 50) =>
+    request<TradingAuditEvent[]>(`/trading/audit?limit=${limit}`),
+  dispatchTradingReport: (title = "On-Demand Report") =>
+    request<{ status: string; outbound_id: string | null; report_preview: string }>(
+      "/trading/reports/dispatch",
+      {
+        method: "POST",
+        body: JSON.stringify({ title }),
+      }
+    ),
 };
+
+export type TradingOverview = {
+  as_of_utc: string;
+  combined: {
+    equity_usd: number | null;
+    opening_equity_usd: number | null;
+    return_usd: number | null;
+    return_pct: number | null;
+    complete: boolean;
+    missing: Record<string, string>;
+    bots_counted: string[];
+    partial_equity_usd: number | null;
+    partial_opening_usd: number | null;
+  };
+  bots: {
+    bot_id: string;
+    status: string;
+    detail: string;
+    observed_at: string;
+    source_time: string | null;
+    source_age_s: number | null;
+    counts_toward_total: boolean;
+    experiment_id: string | null;
+    mode: string | null;
+    execution_kind: string | null;
+    market_data_kind: string | null;
+    qualification_status: string | null;
+    process_state: string | null;
+    block_reason: string | null;
+    warmup_state: string | null;
+    critical_problems: string[];
+    warnings: string[];
+    wallet: {
+      equity_usd: number | null;
+      realized_pnl_net_usd: number | null;
+      equity_drawdown: number | null;
+      open_positions: number;
+    } | null;
+    rejections: Record<string, number>;
+  }[];
+  poller: {
+    alive: boolean;
+    interval_s: number;
+  };
+};
+
+export type TradingIncident = {
+  id: string;
+  incident_number: string;
+  bot_id: string;
+  experiment_id: string | null;
+  cause: string;
+  severity: string;
+  status: string;
+  summary: string;
+  detail: string;
+  recovery_action: string | null;
+  opened_at: string | null;
+  acknowledged_at: string | null;
+  resolved_at: string | null;
+  created_at: string | null;
+};
+
+export type TradingAuditEvent = {
+  id: string;
+  event: string;
+  action_request_id: string;
+  detail: string;
+  timestamp: string | null;
+};
+

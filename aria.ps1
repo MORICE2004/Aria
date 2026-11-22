@@ -9,7 +9,9 @@
 # and be true on any machine. Run it from the repo root:
 #
 #   .\aria.ps1 start        start the databases, API and dashboard
+#   .\aria.ps1 unattended   start ARIA unattended (API + poller + sender + dashboard)
 #   .\aria.ps1 remote       set up access from anywhere (Tailscale)
+
 #   .\aria.ps1 phone        open the firewall for your home Wi-Fi (admin)
 #   .\aria.ps1 bridge       receive WhatsApp messages (cannot send)
 #   .\aria.ps1 send         deliver approved replies (prints a pairing QR)
@@ -66,6 +68,9 @@ function Test-Port([int]$Port) {
 switch ($Command.ToLower()) {
 
   "start"  { & (Join-Path $root "start-aria.ps1") }
+
+  "unattended" { & (Join-Path $root "scripts\start-aria-unattended.ps1") }
+
 
   "remote" { & (Join-Path $root "setup-remote-access.ps1") }
 

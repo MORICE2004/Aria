@@ -925,3 +925,33 @@ class TradingSnapshot(Base):
     snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     raw: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class TradingIncident(Base):
+    """A durable, deterministic incident raised on one of the trading bots.
+
+    State machine: OPEN -> ACKNOWLEDGED -> RECOVERING -> RESOLVED (or ESCALATED).
+    Deduplicated by (bot_id, cause) so continuous poll cycles do not spam alerts.
+    """
+
+    __tablename__ = "trading_incidents"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    incident_number: Mapped[str] = mapped_column(String(30), unique=True, index=True)
+    bot_id: Mapped[str] = mapped_column(String(40), index=True)
+    experiment_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    cause: Mapped[str] = mapped_column(String(60), index=True)
+    severity: Mapped[str] = mapped_column(String(20), default="warning")  # critical, warning, info
+    status: Mapped[str] = mapped_column(String(20), default="OPEN", index=True)
+    summary: Mapped[str] = mapped_column(String(400))
+    detail: Mapped[str] = mapped_column(Text, default="")
+    evidence: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    notification_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    recovery_action: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+

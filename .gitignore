@@ -47,6 +47,8 @@ apps/wa-bridge/config.json
 # links a device to the account.
 apps/wa-bridge/qr-current-*.txt
 apps/wa-bridge/qr-current-*.html
+apps/wa-bridge/qr-current-*.png
+apps/wa-bridge/whatsapp_qr.png
 # Spooled messages are real personal conversation content awaiting delivery.
 apps/wa-bridge/spool/
 backups/

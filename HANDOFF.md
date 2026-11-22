@@ -1,6 +1,53 @@
 # ARIA — Handoff
 
-Updated 2026-09-10 (Commissioning Completed). Keep this current after every significant phase.
+Updated 2026-11-23 (Trading Supervisor, WhatsApp Autonomous Integration & Keep-Alive).
+
+---
+
+# SESSION 2026-11-23 — ARIA TRADING SUPERVISOR & WHATSAPP REPORTING
+
+**All tests 100% green: 63 trading backend tests + 35 web tests + 17 wa-bridge tests. Containment verified (0 violations). Zero secrets committed.**
+
+## 1. Operational Overview
+ARIA oversees Morice's three running PAPER trading bots (`gold_bot`, `gold_copier`, `multi_market_edge`) through 2026-11-27 21:00 UTC, sends scheduled briefs and instant emergency alerts directly to his verified WhatsApp device, runs unattended, survives system reboots, and displays live metrics on the web dashboard.
+
+| Service | Port / Process | Function |
+|---|---|---|
+| **PostgreSQL** | `localhost:5432` | Durable database (`aria-postgres` Docker container) |
+| **Redis** | `localhost:6379` | Queue & event cache (`aria-redis` Docker container) |
+| **ARIA API** | `127.0.0.1:8000` | FastAPI server with trading poller, incidents engine, and outbox drain |
+| **WA Sender Bridge** | `node sender.js` | Linked Baileys sender device (`auth-sender`), strict allowlist (`deliverTo: "self"`) |
+| **ARIA Dashboard** | `localhost:3000` | Next.js tactical HUD with `/trading` fleet monitor & recovery audit trail |
+
+## 2. Hard Boundaries & Safety Constraints
+- **Observe-Only:** ARIA never touches live bot terminals, MT5 Feed windows, `.env` configs, risk parameters, or Binance balances.
+- **WhatsApp Allowlist:** All outbound alerts and briefs deliver strictly to Morice's linked account (`deliverTo: "self"`). Fails closed.
+- **Truthful Accounting:** Combined fleet equity is reported as `$300.00` base when complete, and explicitly `unknown` (never zero) if any bot's reading is missing or invalid.
+- **Reboot Survival:** Script placed in `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Start-ARIA.cmd` launches all services minimized on user login without requiring admin rights. Elevated `scripts/register-aria-task.ps1` is also available.
+
+## 3. Step 6 Autonomous Recovery Policy
+Standing policy from Morice (*"ARIA is live and can fix things if am not here"*):
+- **Dead Process Restart:** When a bot is dead (`STALE` or `STOPPED`) and has no alive process, ARIA may automatically invoke that bot's supervisor:
+  - **gold_bot:** `schtasks /Run /TN "GoldBot Paper Supervisor"`
+  - **gold_copier:** `cd "C:\Users\MORICE\Desktop\gold-copier-fix" && .venv\Scripts\python.exe -m gold_copier watchdog --require-experiment`
+  - **multi_market_edge:** `cd "C:\Users\MORICE\Desktop\MULTI MARKET BOT\edge-lab" && set PYTHONPATH=src && .venv\Scripts\python.exe -m edgelab.forward.paper_runtime supervise --config "C:\Users\MORICE\Desktop\MULTI MARKET BOT\commissioning\runtime\edge.local.json"`
+- **Rate Limit:** Maximum 3 restarts per bot per rolling hour, durably counted from `AuditEvent` rows (`event == 'auto_recovery_restart'`).
+- **Safety Interlocks:**
+  - `gold_copier.lock` is **NEVER** deleted by ARIA. If present while dead, restart is blocked and an alert is sent.
+  - Latched bots (`latch yes`, `integrity stop`, exit code 13, or `EMERGENCY_STOP` file in experiment supervisor directory) are **NEVER** restarted.
+- **Code Fixes:** Any bug fixes must be written on a branch with tests. Deploying a code change to a running bot requires Morice's explicit OK on WhatsApp.
+
+## 4. Scheduled Reports & Incident Alerts
+- **Scheduled Briefs:** Trigger automatically at **06:00, 13:00, and 18:00 East Africa Time (EAT)** via `src.trading.reports.check_and_dispatch_scheduled_reports`. Idempotency keys prevent duplicate deliveries.
+- **Immediate Alerts:** Trigger on `STALE`, `STOPPED`, `INVALID`, `CLOCK_SKEW`, and latches. Auto-resolves when bot returns to `LIVE`.
+
+## 5. How to Start and Query from Antigravity
+- **Start unattended:** Run `.\aria.ps1 unattended` or `powershell -File .\scripts\start-aria-unattended.ps1`.
+- **Query Bot Status:**
+  - CLI: `.\aria.ps1 status`
+  - Direct HTTP: `GET http://127.0.0.1:8000/trading/overview`
+  - Prompt ARIA in Antigravity: *"How are all three bots doing?"* or *"nipe hali ya bots"* — ARIA queries the `/trading/overview` endpoint and formats the live response.
+- **Web Dashboard:** Visit `http://localhost:3000/trading` for real-time status cards, combined totals, and recovery logs.
 
 ---
 

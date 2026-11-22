@@ -113,6 +113,18 @@ _PAGE_TEMPLATE = """<!doctype html>
 """
 
 
+def make_svg(payload: str) -> str:
+    qr = qrcode.QRCode(border=2)
+    qr.add_data(payload)
+    qr.make(fit=True)
+    buffer = io.BytesIO()
+    qr.make_image(image_factory=qrcode.image.svg.SvgPathImage).save(buffer)
+    svg = buffer.getvalue().decode("utf-8")
+    if svg.startswith("<?xml"):
+        svg = svg.split("?>", 1)[1].lstrip()
+    return svg
+
+
 def render_page(payload: str | None, *, linked: bool, role: str) -> str:
     starter = "index.js" if role == "observer" else "sender.js"
     if linked:
@@ -127,16 +139,7 @@ def render_page(payload: str | None, *, linked: bool, role: str) -> str:
             f"<code>node {starter}</code>…</p>"
         )
     else:
-        qr = qrcode.QRCode(border=2)
-        qr.add_data(payload)
-        qr.make(fit=True)
-        buffer = io.BytesIO()
-        qr.make_image(image_factory=qrcode.image.svg.SvgPathImage).save(buffer)
-        svg = buffer.getvalue().decode("utf-8")
-        # Strip the XML declaration: it is invalid partway through an HTML body.
-        if svg.startswith("<?xml"):
-            svg = svg.split("?>", 1)[1].lstrip()
-        body = f'<div class="plate">{svg}</div>'
+        body = f'<div class="plate">{make_svg(payload)}</div>'
 
     return _PAGE_TEMPLATE.format(
         reload=RELOAD_SECONDS,
@@ -221,6 +224,37 @@ def main() -> int:
             )
             last_payload = payload
             if payload is not None:
+                try:
+                    qr_img = qrcode.QRCode(box_size=10, border=4)
+                    qr_img.add_data(payload)
+                    qr_img.make(fit=True)
+                    img = qr_img.make_image(fill_color="black", back_color="white")
+                    img.save(str(BRIDGE / f"qr-current-{role}.png"))
+                    artifact_png = Path(r"C:\Users\MORICE\.gemini\antigravity\brain\ea30cd18-255e-49f6-bb34-b0f3e4099a26\whatsapp_qr.png")
+                    img.save(str(artifact_png))
+
+                    # Also write inline widget for Antigravity chat
+                    artifact_widget = Path(r"C:\Users\MORICE\.gemini\antigravity\brain\ea30cd18-255e-49f6-bb34-b0f3e4099a26\qr_widget.html")
+                    widget_html = f"""<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="refresh" content="{RELOAD_SECONDS}">
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>.plate svg {{ width: 260px; height: 260px; }}</style>
+</head>
+<body class="bg-transparent text-[var(--foreground)] antialiased p-2 flex flex-col items-center justify-center">
+  <div class="bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)] rounded-xl p-4 shadow-sm flex flex-col items-center text-center max-w-sm">
+    <h3 class="font-semibold text-base mb-1">Scan to Link WhatsApp</h3>
+    <p class="text-xs text-[var(--muted-foreground)] mb-3">WhatsApp &rarr; Linked Devices &rarr; Link a Device</p>
+    <div class="plate bg-white p-2 rounded-lg shadow-inner">{make_svg(payload)}</div>
+    <p class="text-[11px] text-amber-500 mt-3 font-mono font-medium">Auto-refreshing live (scan directly from screen)</p>
+  </div>
+</body>
+</html>"""
+                    artifact_widget.write_text(widget_html, encoding="utf-8")
+                except Exception:
+                    pass
                 print(f"  new code rendered ({time.strftime('%H:%M:%S')})")
             elif linked:
                 print(f"  {role} linked. Nothing left to scan.")
