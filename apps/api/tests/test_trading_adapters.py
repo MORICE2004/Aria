@@ -82,6 +82,19 @@ def test_capture_only_edge_is_excluded_from_scored_wallets() -> None:
     assert "ETHUSDT 3/25h" in snap.warmup_state
 
 
+@pytest.mark.parametrize("adapter,name,bot", [
+    ("goldbot_v1", "goldbot_status.json", "gold_bot"),
+    ("copier_v1", "copier_status.json", "gold_copier"),
+    ("edge_v1", "edge_status.json", "multi_market_edge"),
+])
+def test_practice_runs_never_reach_the_scored_total(adapter, name, bot) -> None:
+    raw = load(name)
+    raw["experiment_id"] = "PRACTICE-20261124"
+    if isinstance(raw.get("identity"), dict):
+        raw["identity"]["experiment_id"] = "PRACTICE-20261124"
+    assert adapt(adapter, raw, bot).is_fixture
+
+
 def test_no_adapter_reads_another_bots_format() -> None:
     """The failure a single tolerant parser invites."""
     with pytest.raises(SnapshotRejected):

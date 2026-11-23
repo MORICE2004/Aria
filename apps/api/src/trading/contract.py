@@ -138,6 +138,8 @@ class BotSnapshot:
             or "FIXTURE" in experiment
             or experiment.startswith("COMMISSIONING")
             or experiment.startswith("EXAMPLE")
+            or experiment.startswith("PRACTICE")      # synthetic practice wallets (PRACTICE-<BOT>-<DATE>)
+            or "SYNTHETIC" in kind
         )
 
     @property
