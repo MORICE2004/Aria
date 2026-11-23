@@ -71,6 +71,17 @@ def test_the_edge_format() -> None:
     assert "fx_paper_status=BLOCKED_PAPER_SPEC" in snap.block_reason
 
 
+def test_capture_only_edge_is_excluded_from_scored_wallets() -> None:
+    raw = load("edge_status.json")
+    raw.update(experiment_id="next-collector-run", capture_only=True)
+    raw["health"]["warmup"]["ETHUSDT:25"] = {
+        "consecutive_hours": 3, "status": "BLOCKED_WARMUP"
+    }
+    snap = adapt("edge_v1", raw, "multi_market_edge")
+    assert snap.is_fixture
+    assert "ETHUSDT 3/25h" in snap.warmup_state
+
+
 def test_no_adapter_reads_another_bots_format() -> None:
     """The failure a single tolerant parser invites."""
     with pytest.raises(SnapshotRejected):

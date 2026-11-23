@@ -125,6 +125,7 @@ class BotSnapshot:
     reference: Wallet | None
     rejections: dict[str, int]
     problems: tuple[Problem, ...] = field(default=())
+    capture_only: bool = False
 
     @property
     def is_fixture(self) -> bool:
@@ -132,7 +133,8 @@ class BotSnapshot:
         kind = (self.market_data_kind or "").upper()
         experiment = (self.experiment_id or "").upper()
         return (
-            "FIXTURE" in kind
+            self.capture_only
+            or "FIXTURE" in kind
             or "FIXTURE" in experiment
             or experiment.startswith("COMMISSIONING")
             or experiment.startswith("EXAMPLE")

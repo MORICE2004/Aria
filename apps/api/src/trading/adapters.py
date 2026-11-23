@@ -391,6 +391,11 @@ def adapt_edge(raw: Any, bot_id: str = "multi_market_edge") -> BotSnapshot:
     )
     warmup = health.get("warmup") or {}
     statuses = sorted({str(c.get("status")) for c in warmup.values() if isinstance(c, dict)})
+    for market in ("BTCUSDT", "ETHUSDT"):
+        cell = warmup.get(f"{market}:25") or {}
+        count = cell.get("consecutive_hours") if isinstance(cell, dict) else None
+        if type(count) is int and 0 <= count <= 25:
+            statuses.append(f"{market} {count}/25h")
     fields = dict(
         mode=text(raw.get("mode")), execution_kind=text(raw.get("execution_kind")),
         risk_policy_version=text(raw.get("risk_policy_version")),
@@ -414,7 +419,7 @@ def adapt_edge(raw: Any, bot_id: str = "multi_market_edge") -> BotSnapshot:
         warmup_state=",".join(statuses) if statuses else None,
         restart_count=raw.get("restart_count") if isinstance(raw.get("restart_count"), int) else None,
         feeds=feeds, wallet=wallet, reference=_edge_wallet(raw.get("fixed_risk_reference"), False),
-        rejections={}, problems=tuple(problems), **fields,
+        rejections={}, problems=tuple(problems), capture_only=raw.get("capture_only") is True, **fields,
     )
 
 
