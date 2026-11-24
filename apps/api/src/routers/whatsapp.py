@@ -1138,6 +1138,35 @@ async def release_outbound(
     return {"id": message.id, "status": message.status}
 
 
+class OwnerCommandIn(BaseModel):
+    handle: str
+    body: str
+    message_id: str
+    name: str = ""
+    timestamp: float | None = None
+
+
+@ingest_router.post("/owner-command")
+async def handle_owner_command(
+    body: OwnerCommandIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    """Receive an incoming text from Morice on WhatsApp and generate a response."""
+    _require_ingest_secret(request)
+    from src.trading.chat import process_owner_whatsapp_message
+
+    res = await process_owner_whatsapp_message(
+        session,
+        handle=body.handle,
+        text=body.body,
+        message_id=body.message_id,
+        name=body.name,
+    )
+    return res
+
+
+
 @router.get("/outbound")
 async def list_outbound(
     status: str | None = None,

@@ -91,11 +91,25 @@ function loadConfig() {
     claimUrl: `${base}/outbound/claim`,
     confirmUrl: `${base}/outbound/confirm`,
     releaseUrl: `${base}/outbound/release`,
+    commandUrl: `${base}/owner-command`,
     secret,
     // Who may receive anything at all. Absent or malformed: nobody.
     allowlist: parseAllowlist(file.deliverTo),
   };
 }
+
+function extractText(message) {
+  if (!message) return "";
+  return (
+    message.conversation ||
+    message.extendedTextMessage?.text ||
+    message.imageMessage?.caption ||
+    message.videoMessage?.caption ||
+    message.documentMessage?.caption ||
+    ""
+  ).trim();
+}
+
 
 const DRY_RUN = process.argv.includes("--dry-run");
 const cfg = loadConfig();
@@ -194,7 +208,14 @@ async function deliverApproved(sock) {
         // Presence is non-blocking; continue to send
       }
 
-      await sock.sendMessage(jid, { text: message.body });
+      const sent = await sock.sendMessage(jid, { text: message.body });
+      if (sent?.key?.id) {
+        sentMessageIds.add(sent.key.id);
+        if (sentMessageIds.size > 2000) {
+          const first = sentMessageIds.values().next().value;
+          sentMessageIds.delete(first);
+        }
+      }
       await post(cfg.confirmUrl, { id: message.id, ok: true });
       console.log(
         `[sender] sent to ${who}: ` +
@@ -215,6 +236,8 @@ async function deliverApproved(sock) {
 
 let currentSock = null;
 let polling = false;
+const sentMessageIds = new Set();
+const handledMessageIds = new Set();
 
 function poll() {
   if (polling) return;
@@ -246,6 +269,57 @@ async function start() {
   });
 
   sock.ev.on("creds.update", saveCreds);
+
+  sock.ev.on("messages.upsert", async ({ messages, type }) => {
+    if (type !== "notify") return;
+
+    for (const msg of messages) {
+      const msgId = msg.key?.id;
+      if (!msgId || sentMessageIds.has(msgId) || handledMessageIds.has(msgId)) {
+        continue;
+      }
+
+      const jid = msg.key?.remoteJid || "";
+      if (jid === "status@broadcast" || jid.endsWith("@g.us")) continue;
+
+      const body = extractText(msg.message);
+      if (!body) continue;
+
+      const meDigits = normaliseNumber(sock.user?.id || "");
+      const remoteDigits = normaliseNumber(jid);
+
+      // Verify the message involves Morice (allowlisted owner)
+      const isOwner =
+        remoteDigits === meDigits ||
+        (remoteDigits && checkRecipient(remoteDigits, cfg.allowlist, sock.user).ok);
+      if (!isOwner) continue;
+
+      handledMessageIds.add(msgId);
+      if (handledMessageIds.size > 2000) {
+        const first = handledMessageIds.values().next().value;
+        handledMessageIds.delete(first);
+      }
+
+      console.log(`[sender] received command from Morice: "${body.slice(0, 50)}"`);
+      try {
+        const res = await post(cfg.commandUrl, {
+          handle: `${remoteDigits || meDigits}@s.whatsapp.net`,
+          body,
+          message_id: msgId,
+          name: msg.pushName || "",
+          timestamp: Number(msg.messageTimestamp) || null,
+        });
+        if (res?.status === "queued") {
+          setTimeout(() => {
+            if (currentSock) deliverApproved(currentSock).catch(() => {});
+          }, 400);
+        }
+      } catch (err) {
+        console.error(`[sender] could not forward owner command: ${err?.message || err}`);
+      }
+    }
+  });
+
 
   sock.ev.on("connection.update", (update) => {
     const { connection, lastDisconnect, qr } = update;

@@ -4,9 +4,17 @@ Updated 2026-11-23 (Trading Supervisor, WhatsApp Autonomous Integration & Keep-A
 
 ---
 
-# SESSION 2026-11-23 — ARIA TRADING SUPERVISOR & WHATSAPP REPORTING
+# SESSION 2026-11-24 — ARIA TWO-WAY WHATSAPP INTERACTION & LIVE SUPERVISOR
 
-**All tests 100% green: 63 trading backend tests + 35 web tests + 17 wa-bridge tests. Containment verified (0 violations). Zero secrets committed.**
+**All tests 100% green: 75 trading backend tests + 35 web tests + 17 wa-bridge tests. Containment verified (0 violations). Zero secrets committed.**
+
+## 0. Two-Way WhatsApp Chat (Interactive Bot Queries & LLM Routing)
+- **Live Inbound Listener in `sender.js`:** Listens for `messages.upsert` from Morice's linked device session (`auth-sender`), forwarding incoming messages directly to ARIA's internal API (`/whatsapp/owner-command`).
+- **Loop Prevention:** Tracks outbound message IDs and processed IDs to guarantee zero self-trigger loops.
+- **Direct Trading Diagnostic Handler:** Automatically parses queries regarding fleet status, specific bots (`gold_bot`, `copier`, `edge`), P&L, equity, and reports (`src.trading.chat.process_owner_whatsapp_message`), returning instant, verified live metrics.
+- **Conversational Intelligence:** General and conversational queries route through `get_router().resolve(TaskClass.CONVERSE)` with real-time fleet context injected.
+- **Strict Allowlist:** Responds strictly to Morice's verified WhatsApp account (`491747005782@s.whatsapp.net`).
+
 
 ## 1. Operational Overview
 ARIA oversees Morice's three running PAPER trading bots (`gold_bot`, `gold_copier`, `multi_market_edge`) through 2026-11-27 21:00 UTC, sends scheduled briefs and instant emergency alerts directly to his verified WhatsApp device, runs unattended, survives system reboots, and displays live metrics on the web dashboard.
