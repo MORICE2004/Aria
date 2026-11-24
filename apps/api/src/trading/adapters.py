@@ -32,6 +32,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
 
 from src.trading.contract import (
+    OFFICIAL_POLICIES,
     OFFICIAL_POLICY,
     OPENING_EQUITY_USD,
     REFERENCE_POLICY,
@@ -127,19 +128,25 @@ def _common_problems(snapshot_fields: dict, wallet: Wallet | None) -> list[Probl
         problems.append(Problem(
             "NON_SIMULATED_EXECUTION", Severity.CRITICAL,
             f"snapshot reports execution_kind={execution!r}; fills must be simulated"))
-    if snapshot_fields.get("risk_policy_version") not in (OFFICIAL_POLICY, None):
+    if snapshot_fields.get("risk_policy_version") not in (*OFFICIAL_POLICIES, None):
         problems.append(Problem(
             "POLICY_MISMATCH", Severity.CRITICAL,
-            f"risk_policy_version={snapshot_fields.get('risk_policy_version')!r}, expected {OFFICIAL_POLICY}"))
+            f"risk_policy_version={snapshot_fields.get('risk_policy_version')!r}, expected one of {OFFICIAL_POLICIES}"))
 
     if wallet is None:
         problems.append(Problem("NO_OFFICIAL_WALLET", Severity.CRITICAL,
-                                "snapshot has no official PAPER_ADAPTIVE_V2 wallet"))
+                                "snapshot has no official wallet"))
         return problems
-    if wallet.risk_policy_version not in (OFFICIAL_POLICY, None):
+    if wallet.risk_policy_version not in (*OFFICIAL_POLICIES, None):
         problems.append(Problem(
             "WALLET_POLICY_MISMATCH", Severity.CRITICAL,
-            f"official wallet policy {wallet.risk_policy_version!r}, expected {OFFICIAL_POLICY}"))
+            f"official wallet policy {wallet.risk_policy_version!r}, expected one of {OFFICIAL_POLICIES}"))
+    elif (snapshot_fields.get("risk_policy_version") is not None and wallet.risk_policy_version is not None
+          and wallet.risk_policy_version != snapshot_fields.get("risk_policy_version")):
+        problems.append(Problem(
+            "WALLET_POLICY_MISMATCH", Severity.CRITICAL,
+            f"official wallet policy {wallet.risk_policy_version!r} differs from the run's "
+            f"{snapshot_fields.get('risk_policy_version')!r}"))
     if wallet.initial_equity_usd != OPENING_EQUITY_USD:
         problems.append(Problem(
             "WRONG_OPENING_CAPITAL", Severity.CRITICAL,
@@ -349,16 +356,17 @@ def adapt_goldbot(raw: Any, bot_id: str = "gold_bot") -> BotSnapshot:
 
 # ---------- edge_v1 ----------
 
-def _edge_wallet(w: dict | None, official: bool) -> Wallet | None:
+def _edge_wallet(w: dict | None, official: bool, policy: str | None = None) -> Wallet | None:
     if not isinstance(w, dict):
         return None
     latches = tuple(name for name in ("day_latched", "week_latched", "drawdown_latched") if w.get(name))
     position = w.get("position")
     equity = w.get("equity_usd", w.get("equity"))
     return Wallet(
-        book=OFFICIAL_POLICY if official else REFERENCE_POLICY,
+        # Edge names its books by policy; the official one is whatever the run's manifest declares
+        book=(policy or OFFICIAL_POLICY) if official else REFERENCE_POLICY,
         official=official,
-        risk_policy_version=OFFICIAL_POLICY if official else REFERENCE_POLICY,
+        risk_policy_version=(policy or OFFICIAL_POLICY) if official else REFERENCE_POLICY,
         initial_equity_usd=money(w.get("initial_equity_usd")),
         equity_usd=money(equity),
         equity_null_reason=None if equity is not None else "equity not reported",
@@ -384,7 +392,7 @@ def adapt_edge(raw: Any, bot_id: str = "multi_market_edge") -> BotSnapshot:
     version = _version(raw, ("schema_version",))
     _check_bot(raw.get("bot_id"), bot_id)
     health = raw.get("health") or {}
-    wallet = _edge_wallet(raw.get("wallet"), True)
+    wallet = _edge_wallet(raw.get("wallet"), True, text(raw.get("risk_policy_version")))
     feeds = tuple(
         Feed(name, feed_state(f.get("state")), when(f.get("last_quote_utc")), _float(f.get("quote_age_seconds")))
         for name, f in (health.get("feed_state") or {}).items() if isinstance(f, dict)

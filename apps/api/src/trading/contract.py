@@ -30,6 +30,9 @@ from typing import Any
 
 SCHEMA_VERSION = 1
 OFFICIAL_POLICY = "PAPER_ADAPTIVE_V2"
+# The owner's flat 5% per idea on USD 100 (24 Nov 2026), allowed for an official wallet alongside the original.
+FIXED_5_POLICY = "PAPER_FIXED_5_OWNER"
+OFFICIAL_POLICIES = (OFFICIAL_POLICY, FIXED_5_POLICY)
 REFERENCE_POLICY = "FIXED_0_5_REFERENCE"
 OPENING_EQUITY_USD = Decimal("100")
 BOT_IDS = ("gold_copier", "gold_bot", "multi_market_edge")

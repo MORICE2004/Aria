@@ -211,3 +211,31 @@ def test_money_keeps_full_precision() -> None:
     snap = adapt("goldbot_v1", raw, "gold_bot")
     assert snap.wallet.equity_usd == Decimal("100.123456")
     assert snap.to_json()["wallet"]["equity_usd"] == "100.123456"
+
+
+@pytest.mark.parametrize("adapter,name,bot", [
+    ("goldbot_v1", "goldbot_status.json", "gold_bot"),
+    ("copier_v1", "copier_status.json", "gold_copier"),
+    ("edge_v1", "edge_status.json", "multi_market_edge"),
+])
+def test_the_owners_fixed_5_percent_policy_is_accepted(adapter, name, bot) -> None:
+    raw = load(name)
+    policy = "PAPER_FIXED_5_OWNER"
+    if isinstance(raw.get("identity"), dict) and "risk_policy_version" in raw["identity"]:
+        raw["identity"]["risk_policy_version"] = policy
+    else:
+        raw["risk_policy_version"] = policy
+    for w in raw.get("wallets") or []:
+        if w.get("official"):
+            w["risk_policy_version"] = policy
+    if isinstance(raw.get("wallet"), dict) and "risk_policy_version" in raw["wallet"]:
+        raw["wallet"]["risk_policy_version"] = policy
+    snap = adapt(adapter, raw, bot)
+    assert not {"POLICY_MISMATCH", "WALLET_POLICY_MISMATCH"} & codes(snap)
+    assert snap.wallet.risk_policy_version == policy
+
+
+def test_a_wallet_whose_policy_differs_from_its_run_is_critical() -> None:
+    raw = load("copier_status.json")
+    raw["risk_policy_version"] = "PAPER_FIXED_5_OWNER"     # the run says 5%, the wallet still says adaptive
+    assert "WALLET_POLICY_MISMATCH" in {p.code for p in adapt("copier_v1", raw, "gold_copier").critical}
