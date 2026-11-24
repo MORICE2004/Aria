@@ -218,9 +218,8 @@ def test_money_keeps_full_precision() -> None:
     ("copier_v1", "copier_status.json", "gold_copier"),
     ("edge_v1", "edge_status.json", "multi_market_edge"),
 ])
-def test_the_owners_fixed_5_percent_policy_is_accepted(adapter, name, bot) -> None:
+def test_the_owners_fixed_5_percent_policy_is_accepted(adapter, name, bot, policy="PAPER_FIXED_5_OWNER") -> None:
     raw = load(name)
-    policy = "PAPER_FIXED_5_OWNER"
     if isinstance(raw.get("identity"), dict) and "risk_policy_version" in raw["identity"]:
         raw["identity"]["risk_policy_version"] = policy
     else:
@@ -239,3 +238,11 @@ def test_a_wallet_whose_policy_differs_from_its_run_is_critical() -> None:
     raw = load("copier_status.json")
     raw["risk_policy_version"] = "PAPER_FIXED_5_OWNER"     # the run says 5%, the wallet still says adaptive
     assert "WALLET_POLICY_MISMATCH" in {p.code for p in adapt("copier_v1", raw, "gold_copier").critical}
+
+
+@pytest.mark.parametrize("adapter,name,bot", [
+    ("goldbot_v1", "goldbot_status.json", "gold_bot"),
+    ("copier_v1", "copier_status.json", "gold_copier"),
+])
+def test_the_exploratory_minimum_lot_policy_is_accepted(adapter, name, bot) -> None:
+    test_the_owners_fixed_5_percent_policy_is_accepted(adapter, name, bot, policy="PAPER_MINLOT_OWNER")
