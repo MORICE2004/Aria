@@ -35,7 +35,9 @@ FIXED_5_POLICY = "PAPER_FIXED_5_OWNER"
 # Exploratory minimum-lot rules for the gold bots (24 Nov 2026): 0.01 lot, up to 40% per idea. Accepted so ARIA
 # reports the runs instead of flagging them; they are not evidence for a live account.
 MINLOT_POLICY = "PAPER_MINLOT_OWNER"
-OFFICIAL_POLICIES = (OFFICIAL_POLICY, FIXED_5_POLICY, MINLOT_POLICY)
+# The owner raised Smart Edge to a flat 10% per idea (26 Nov 2026) so a 5 USDT spot order fits.
+FIXED_10_POLICY = "PAPER_FIXED_10_OWNER"
+OFFICIAL_POLICIES = (OFFICIAL_POLICY, FIXED_5_POLICY, MINLOT_POLICY, FIXED_10_POLICY)
 REFERENCE_POLICY = "FIXED_0_5_REFERENCE"
 OPENING_EQUITY_USD = Decimal("100")
 BOT_IDS = ("gold_copier", "gold_bot", "multi_market_edge")

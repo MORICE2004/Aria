@@ -246,3 +246,8 @@ def test_a_wallet_whose_policy_differs_from_its_run_is_critical() -> None:
 ])
 def test_the_exploratory_minimum_lot_policy_is_accepted(adapter, name, bot) -> None:
     test_the_owners_fixed_5_percent_policy_is_accepted(adapter, name, bot, policy="PAPER_MINLOT_OWNER")
+
+
+def test_the_owners_ten_percent_edge_policy_is_accepted() -> None:
+    test_the_owners_fixed_5_percent_policy_is_accepted("edge_v1", "edge_status.json", "multi_market_edge",
+                                                       policy="PAPER_FIXED_10_OWNER")
