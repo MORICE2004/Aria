@@ -129,25 +129,47 @@ describe("spool", () => {
     assert.equal(spool.counts().pending, 1);
   });
 
-  test("attempt counts persist across restarts", async () => {
+  test("rejection counts persist across restarts", async () => {
     const spool = new Spool(root);
     spool.enqueue(message());
-    await spool.drain(async () => false);
+    await spool.drain(async () => "rejected");
 
     const reopened = new Spool(root);
-    await reopened.drain(async () => false);
+    await reopened.drain(async () => "rejected");
 
     const file = readdirSync(join(root, "pending"))[0];
     const record = JSON.parse(readFileSync(join(root, "pending", file), "utf8"));
     assert.equal(record.attempts, 2);
   });
 
-  test("an undeliverable message ends in dead/, never deleted", async () => {
+  test("an outage of any length never parks a message", async () => {
+    const spool = new Spool(root);
+    spool.enqueue(message());
+
+    for (let i = 0; i < 500; i++) await spool.drain(async () => false);
+
+    assert.deepEqual(spool.counts(), { pending: 1, dead: 0 });
+    await spool.drain(async () => true);
+    assert.deepEqual(spool.counts(), { pending: 0, dead: 0 });
+  });
+
+  test("one rejected message does not hold back the others", async () => {
+    const spool = new Spool(root);
+    spool.enqueue(message({ dedupeKey: "bad", body: "bad", receivedAt: 1000 }));
+    spool.enqueue(message({ dedupeKey: "ok", body: "ok", receivedAt: 2000 }));
+
+    const { delivered } = await spool.drain(async (r) => (r.body === "bad" ? "rejected" : true));
+
+    assert.equal(delivered, 1);
+    assert.equal(spool.counts().pending, 1);
+  });
+
+  test("a message ARIA keeps rejecting ends in dead/, never deleted", async () => {
     const spool = new Spool(root);
     spool.enqueue(message());
 
     // Hammer it past MAX_ATTEMPTS.
-    for (let i = 0; i < 25; i++) await spool.drain(async () => false);
+    for (let i = 0; i < 25; i++) await spool.drain(async () => "rejected");
 
     const counts = spool.counts();
     assert.equal(counts.pending, 0);

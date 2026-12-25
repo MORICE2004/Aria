@@ -8,13 +8,18 @@
 
 const POST_TIMEOUT_MS = 20000;
 
+// Answers that are about the message, not about ARIA's health or our secret.
+const INVALID_MESSAGE = new Set([400, 413, 422]);
+
 /**
  * Build a deliver function for the spool.
  *
  * The returned function resolves TRUE only when ARIA has confirmed the
  * message is durable at its end (`queued: true`). Everything else —
  * connection refused, timeout, 5xx, an unexpected body — resolves false, and
- * the spool keeps the message and retries.
+ * the spool keeps the message and retries for as long as it takes. The one
+ * exception is ARIA saying this message itself is invalid, which resolves
+ * "rejected" so it cannot block the messages behind it forever.
  *
  * This strictness is the contract that makes the spool correct: when in doubt,
  * we have NOT delivered. A 4xx is retried rather than discarded, because the
@@ -50,7 +55,7 @@ export function makeDeliver(cfg, { log = console } = {}) {
         log.warn(
           `[bridge] ARIA returned ${res.status} — message HELD on disk, will retry`,
         );
-        return false;
+        return INVALID_MESSAGE.has(res.status) ? "rejected" : false;
       }
 
       const data = await res.json().catch(() => ({}));

@@ -36,9 +36,11 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-// After this many failed deliveries a message stops being retried and is
-// parked in dead/ for a human. It is never deleted — a message ARIA could not
-// accept is exactly the one worth keeping.
+// After ARIA has rejected the SAME message this many times it is parked in
+// dead/ for a human. It is never deleted — a message ARIA could not accept is
+// exactly the one worth keeping. ARIA being unreachable never counts: an
+// outage says nothing about the message, and counting it used to park every
+// message that waited longer than about a quarter of an hour.
 const MAX_ATTEMPTS = 20;
 
 // Backoff between drain sweeps: 2s doubling to 60s. Fast enough that a normal
@@ -100,12 +102,15 @@ export class Spool {
    * Try to deliver everything pending.
    *
    * `deliver(record)` must resolve true only when ARIA has confirmed the
-   * message is durable at its end. Any other outcome — network error, 5xx,
-   * timeout — must be false, and the file stays put.
+   * message is durable at its end, and "rejected" only when ARIA answered that
+   * this particular message is invalid. Any other outcome — network error,
+   * 5xx, 401, timeout — must be false, and the file stays put for as long as
+   * it takes.
    *
-   * Stops at the first failure rather than grinding through the whole backlog:
+   * Stops at the first `false` rather than grinding through the whole backlog:
    * if one delivery failed because ARIA is down, the next will too, and
-   * ordering is preserved by not skipping ahead.
+   * ordering is preserved by not skipping ahead. A rejected message is stepped
+   * over, so one bad message cannot hold back everyone else's.
    */
   async drain(deliver) {
     if (this.draining) return { delivered: 0, failed: 0 };
@@ -133,25 +138,26 @@ export class Spool {
           console.warn(`[spool] delivery threw for ${file}: ${err?.message || err}`);
         }
 
-        if (ok) {
+        if (ok === true) {
           unlinkSync(path); // acknowledged by ARIA — safe to forget
           delivered += 1;
           continue;
         }
 
         failed += 1;
+        if (ok !== "rejected") break; // ARIA is down; wait, however long it lasts
+
         record.attempts = (record.attempts || 0) + 1;
         if (record.attempts >= MAX_ATTEMPTS) {
           writeFileSync(path, JSON.stringify(record, null, 2));
           renameSync(path, join(this.deadDir, file));
           console.error(
-            `[spool] ${file} undeliverable after ${record.attempts} attempts — ` +
-              `moved to dead/. It is NOT lost; inspect and replay it.`,
+            `[spool] ${file} rejected ${record.attempts} times — moved to dead/. ` +
+              `It is NOT lost; to try again, move the file back to pending/.`,
           );
           continue;
         }
         writeFileSync(path, JSON.stringify(record, null, 2));
-        break; // ARIA is down; stop and let backoff handle the retry
       }
     } finally {
       this.draining = false;
@@ -183,7 +189,7 @@ export class Spool {
       }
       if (failed > 0) {
         console.warn(
-          `[spool] ARIA unreachable — ${this.pending().length} message(s) held ` +
+          `[spool] not accepted yet — ${this.pending().length} message(s) held ` +
             `on disk, retrying in ${Math.round(this.backoffMs / 1000)}s`,
         );
       }
