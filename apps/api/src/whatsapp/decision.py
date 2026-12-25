@@ -323,7 +323,7 @@ def decide(signals: Signals) -> Outcome:
             f"{signals.contact_name}",
         )
 
-    if signals.communication_confidence < MIN_CONFIDENCE_FOR_AUTONOMY and mode is not Mode.FULL_AUTONOMY:
+    if signals.communication_confidence < MIN_CONFIDENCE_FOR_AUTONOMY:
         return out(
             Decision.SUGGEST,
             f"ARIA does not yet write enough like MORICE to send unwatched "

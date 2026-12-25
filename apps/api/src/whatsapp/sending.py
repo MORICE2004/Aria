@@ -201,6 +201,9 @@ async def cancel_in_flight(
     A claimed message whose sender died is handed out again five minutes later.
     Left out of the cancellation, it would go out after the stop was lifted. If
     the sender did deliver it, `confirm_sent` still records that truthfully.
+
+    ARIA's own alerts to him are held, not cancelled. Nothing raises an alert
+    twice, so a bot that died during a pause would never have been reported.
     """
     query = select(OutboundMessage).where(
         OutboundMessage.status.in_(("pending", "claimed"))
@@ -210,6 +213,9 @@ async def cancel_in_flight(
 
     count = 0
     for message in (await session.execute(query)).scalars():
+        if message.origin == "trading_supervisor":
+            message.status, message.claimed_at = "pending", None
+            continue
         message.status = "cancelled"
         message.last_error = reason
         count += 1
@@ -226,8 +232,19 @@ async def cancel_in_flight(
     return count
 
 
-async def claim_outbound(session: AsyncSession, limit: int = 10) -> list[dict]:
+async def may_deliver(session: AsyncSession, message_id: str) -> bool:
+    """The sender's last question, after typing and right before sending."""
+    state = await decision.get_state(session)
+    if state.emergency_stop or state.paused:
+        return False
+    message = await session.get(OutboundMessage, message_id, populate_existing=True)
+    return message is not None and message.status == "claimed"
+
+
+async def claim_outbound(session: AsyncSession, limit: int = 1) -> list[dict]:
     """Hand pending messages to the sender, re-checking the stop controls.
+
+    One at a time: a batch in the sender's hands is out of reach of a stop.
 
     The kill switch is checked HERE, not only when the message was approved.
     A message approved a moment before MORICE pressed stop must not go out,

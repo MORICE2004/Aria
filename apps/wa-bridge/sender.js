@@ -60,6 +60,7 @@ import {
   normaliseNumber,
   parseAllowlist,
 } from "./allowlist.js";
+import { DeliveredNotes, makeOutbound } from "./outbound.js";
 import { makeQrFallback } from "./qr-fallback.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -88,9 +89,7 @@ function loadConfig() {
     process.exit(1);
   }
   return {
-    claimUrl: `${base}/outbound/claim`,
-    confirmUrl: `${base}/outbound/confirm`,
-    releaseUrl: `${base}/outbound/release`,
+    outboundUrl: `${base}/outbound`,
     commandUrl: `${base}/owner-command`,
     secret,
     // Who may receive anything at all. Absent or malformed: nobody.
@@ -134,6 +133,9 @@ async function post(url, body) {
       body: JSON.stringify(body ?? {}),
       signal: controller.signal,
     });
+    // Not there any more is an answer. Treating it as silence would keep
+    // confirming a message ARIA no longer has, and hold up all the others.
+    if (res.status === 404) return { gone: true };
     if (!res.ok) return null;
     return await res.json().catch(() => null);
   } catch {
@@ -143,94 +145,73 @@ async function post(url, body) {
   }
 }
 
+const recipient = (message) =>
+  checkRecipient(message.handle, cfg.allowlist, currentSock?.user?.id ?? null);
+
 /**
- * Ask ARIA for approved messages and deliver them.
+ * Ask ARIA for approved messages and deliver them, one at a time.
  *
- * Claiming is what re-checks the stop controls: if MORICE has pressed stop
- * since a message was approved, ARIA cancels it here and hands back nothing.
- * That is why this polls rather than being pushed to — the last decision about
- * whether a message goes out belongs to ARIA, at the latest possible moment.
+ * Claiming re-checks the stop controls, and ARIA is asked once more right
+ * before each message leaves. That is why this polls rather than being pushed
+ * to: the last decision about whether a message goes out belongs to ARIA, at
+ * the latest possible moment. The rules are in outbound.js.
  */
-async function deliverApproved(sock) {
-  const claimed = await post(cfg.claimUrl);
-  if (!claimed?.messages?.length) return;
+const deliverApproved = makeOutbound({
+  post: (path, body) => post(`${cfg.outboundUrl}/${path}`, body),
+  check: recipient,
+  notes: new DeliveredNotes(join(HERE, "spool", "delivered")),
 
-  for (const message of claimed.messages) {
-    const selfId = sock?.user?.id ?? null;
-    const verdict = checkRecipient(message.handle, cfg.allowlist, selfId);
-    const who = describeRecipient(message.handle, cfg.allowlist, selfId);
-
-    if (sock === null) {
-      // Dry run. Report what would happen, then give the message back so it
-      // is still there to send for real once a device is linked. A dry run
-      // has no device identity, so "self" always reads as refused here.
-      console.log(
-        verdict.ok
-          ? `[sender] WOULD SEND to ${who}: "${message.body}"`
-          : `[sender] WOULD REFUSE (${verdict.reason}): "${message.body.slice(0, 60)}"`,
-      );
-      const released = await post(cfg.releaseUrl, {
-        id: message.id,
-        reason: "dry run: no device linked, nothing was sent",
-      });
-      console.log(
-        released?.status === "pending"
-          ? "           returned to the queue, still pending"
-          : "           WARNING: could not return it to the queue",
-      );
-      continue;
-    }
-
-    if (!verdict.ok) {
-      // Terminal, not a release: releasing would hand the same message back
-      // every poll, forever. Recorded as failed with the reason, so the audit
-      // trail says exactly why it never went.
-      await post(cfg.confirmUrl, {
-        id: message.id,
-        ok: false,
-        error: `refused by sender: ${verdict.reason}`,
-      });
-      console.warn(`[sender] REFUSED a message: ${verdict.reason}`);
-      continue;
-    }
-
+  async type(message) {
+    // Built from the validated digits, never from the raw handle.
+    const jid = `${normaliseNumber(message.handle)}@s.whatsapp.net`;
     try {
-      // Built from the validated digits, never from the raw handle.
-      const jid = `${normaliseNumber(message.handle)}@s.whatsapp.net`;
+      await currentSock.sendPresenceUpdate("composing", jid);
+      const typingDelay = Math.min(3000, Math.max(800, (message.body?.length || 10) * 35));
+      await new Promise((resolve) => setTimeout(resolve, typingDelay));
+      await currentSock.sendPresenceUpdate("paused", jid);
+    } catch {
+      // Showing "typing" is only polite; the message still goes.
+    }
+  },
 
-      // Simulate natural typing presence (inspired by Evolution API & Baileys)
-      try {
-        await sock.sendPresenceUpdate("composing", jid);
-        const typingDelay = Math.min(3000, Math.max(800, (message.body?.length || 10) * 35));
-        await new Promise((resolve) => setTimeout(resolve, typingDelay));
-        await sock.sendPresenceUpdate("paused", jid);
-      } catch {
-        // Presence is non-blocking; continue to send
-      }
-
-      const sent = await sock.sendMessage(jid, { text: message.body });
-      if (sent?.key?.id) {
-        sentMessageIds.add(sent.key.id);
-        if (sentMessageIds.size > 2000) {
-          const first = sentMessageIds.values().next().value;
-          sentMessageIds.delete(first);
-        }
-      }
-      await post(cfg.confirmUrl, { id: message.id, ok: true });
-      console.log(
-        `[sender] sent to ${who}: ` +
-          `"${message.body.slice(0, 60)}${message.body.length > 60 ? "..." : ""}"`,
-      );
-    } catch (err) {
-      const error = err?.message || String(err);
-      if (error.includes("Connection Closed") || error.includes("precondition") || error.includes("428")) {
-        await post(cfg.releaseUrl, { id: message.id, reason: "socket reconnecting" });
-        console.warn(`[sender] connection dropped while sending to ${who}, released back to queue`);
-      } else {
-        await post(cfg.confirmUrl, { id: message.id, ok: false, error });
-        console.error(`[sender] FAILED to ${who}: ${error}`);
+  async send(message) {
+    if (!currentSock) throw new Error("Connection Closed");
+    const jid = `${normaliseNumber(message.handle)}@s.whatsapp.net`;
+    const sent = await currentSock.sendMessage(jid, { text: message.body });
+    if (sent?.key?.id) {
+      sentMessageIds.add(sent.key.id);
+      if (sentMessageIds.size > 2000) {
+        const first = sentMessageIds.values().next().value;
+        sentMessageIds.delete(first);
       }
     }
+  },
+});
+
+/**
+ * Dry run: say what would happen to the next message, then give it back so it
+ * is still there to send for real. A dry run has no device identity, so "self"
+ * always reads as refused here.
+ */
+async function showNext() {
+  const claimed = await post(`${cfg.outboundUrl}/claim`);
+  if (!claimed?.messages?.length) return console.log("  Nothing is waiting to be sent.");
+  for (const message of claimed.messages) {
+    const verdict = recipient(message);
+    console.log(
+      verdict.ok
+        ? `[sender] WOULD SEND to ${describeRecipient(message.handle, cfg.allowlist, null)}: "${message.body}"`
+        : `[sender] WOULD REFUSE (${verdict.reason}): "${message.body.slice(0, 60)}"`,
+    );
+    const released = await post(`${cfg.outboundUrl}/release`, {
+      id: message.id,
+      reason: "dry run: no device linked, nothing was sent",
+    });
+    console.log(
+      released?.status === "pending"
+        ? "           returned to the queue, still pending"
+        : "           WARNING: could not return it to the queue",
+    );
   }
 }
 
@@ -245,7 +226,7 @@ function poll() {
   const tick = async () => {
     try {
       if (currentSock) {
-        await deliverApproved(currentSock);
+        await deliverApproved();
       }
     } catch (err) {
       console.error(`[sender] poll failed: ${err?.message || err}`);
@@ -311,7 +292,7 @@ async function start() {
         });
         if (res?.status === "queued") {
           setTimeout(() => {
-            if (currentSock) deliverApproved(currentSock).catch(() => {});
+            if (currentSock) deliverApproved().catch(() => {});
           }, 400);
         }
       } catch (err) {
@@ -358,12 +339,11 @@ async function start() {
 
 if (DRY_RUN) {
   console.log("\n  ARIA WhatsApp sender - DRY RUN");
-  console.log(`  claiming from ${cfg.claimUrl}`);
+  console.log(`  claiming from ${cfg.outboundUrl}`);
   console.log(`  delivery allowlist: ${describeAllowlist(cfg.allowlist)}`);
   console.log("  No device is linked and nothing will be sent.\n");
-  // One pass, then stop: this is a check, not a service. sock === null is
-  // what deliverApproved reads as "dry run".
-  deliverApproved(null)
+  // One pass, then stop: this is a check, not a service.
+  showNext()
     .then(() => {
       console.log("\n  Dry run complete.");
       console.log("  Anything shown above is approved and ready to deliver.");
@@ -375,7 +355,7 @@ if (DRY_RUN) {
     });
 } else {
   console.log("\n  ARIA WhatsApp sender");
-  console.log(`  polling ${cfg.claimUrl}`);
+  console.log(`  polling ${cfg.outboundUrl}`);
   console.log(`  delivery allowlist: ${describeAllowlist(cfg.allowlist)}`);
   console.log("  This process can send. The observer still cannot.\n");
   start().catch((err) => {

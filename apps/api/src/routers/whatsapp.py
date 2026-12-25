@@ -1099,6 +1099,19 @@ async def claim_outbound_messages(
     return OutboundClaimOut(messages=await sending.claim_outbound(session))
 
 
+class MayDeliverIn(BaseModel):
+    id: str
+
+
+@ingest_router.post("/outbound/may-deliver")
+async def may_deliver(
+    body: MayDeliverIn, request: Request, session: AsyncSession = Depends(get_session)
+):
+    """Asked right before a message leaves, so a stop pressed since the claim counts."""
+    _require_ingest_secret(request)
+    return {"go": await sending.may_deliver(session, body.id)}
+
+
 class ConfirmSendIn(BaseModel):
     id: str
     ok: bool

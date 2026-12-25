@@ -130,7 +130,7 @@ confidence below 0.70, or too many recent corrections.
    curl -s -X POST localhost:8000/whatsapp/emergency-stop
    ```
    This blocks all outward messages, forces observe mode, and cancels anything
-   already queued.
+   already queued. Alerts about the trading bots wait and go out once it is cleared.
 2. Correct the response on `/activity` so she learns from it.
 3. If it is one contact, take over that conversation instead of stopping
    everything.

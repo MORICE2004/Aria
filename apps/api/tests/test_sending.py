@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -663,3 +664,38 @@ def test_stopping_autonomy_cancels_autonomous_messages_only(client: TestClient) 
     approved = _queued(client, contact_id, status="pending", origin="approved")
     client.patch("/whatsapp/autonomy", json={"autonomy_stopped": True})
     assert (_status(client, automatic), _status(client, approved)) == ("cancelled", "pending")
+
+
+def test_one_message_is_handed_out_at_a_time(client: TestClient, ingest_secret) -> None:
+    """A batch in the sender's hands kept leaving after a stop."""
+    contact = _ready_contact(client)
+    for _ in range(3):
+        _queued(client, contact, status="pending", origin="approved")
+    headers = {"X-ARIA-Ingest-Secret": ingest_secret}
+    assert len(client.post("/whatsapp/outbound/claim", headers=headers).json()["messages"]) == 1
+
+
+@pytest.mark.parametrize("press", ["/whatsapp/emergency-stop", None])
+def test_the_last_question_before_sending_hears_a_stop(client: TestClient, ingest_secret, press) -> None:
+    contact = _ready_contact(client)
+    message = _queued(client, contact, status="claimed", origin="approved")
+    headers = {"X-ARIA-Ingest-Secret": ingest_secret}
+
+    def go():
+        return client.post("/whatsapp/outbound/may-deliver", json={"id": message}, headers=headers).json()["go"]
+
+    assert client.post("/whatsapp/outbound/may-deliver", json={"id": message}).status_code == 401
+    assert go() is True
+    client.post(press) if press else client.patch("/whatsapp/autonomy", json={"paused": True})
+    assert go() is False
+
+
+def test_a_bot_alert_waits_out_a_stop_instead_of_being_lost(client: TestClient, ingest_secret) -> None:
+    contact = _ready_contact(client)
+    alert = _queued(client, contact, status="pending", origin="trading_supervisor")
+    headers = {"X-ARIA-Ingest-Secret": ingest_secret}
+    client.post("/whatsapp/emergency-stop")
+    assert client.post("/whatsapp/outbound/claim", headers=headers).json()["messages"] == []
+    assert _status(client, alert) == "pending"
+    client.patch("/whatsapp/autonomy", json={"emergency_stop": False})
+    assert [m["id"] for m in client.post("/whatsapp/outbound/claim", headers=headers).json()["messages"]] == [alert]

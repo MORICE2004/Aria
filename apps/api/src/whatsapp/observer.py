@@ -608,7 +608,7 @@ async def _prepare_draft(
             probs=probs,
         )
     except Exception as exc:  # noqa: BLE001 — a failed draft must not lose the message
-        logger.warning("Draft generation failed for %s: %s", contact.handle, exc)
+        logger.warning("Draft generation failed for %s: %s: %s", contact.handle, type(exc).__name__, exc)
         return None, None
 
     if not text:
