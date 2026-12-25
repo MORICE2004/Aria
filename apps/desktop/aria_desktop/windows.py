@@ -368,6 +368,7 @@ class Desktop:
         guard.check_typing(role=role, name=name, is_password=bool(element.CurrentIsPassword),
                            current=self._value(element), last_written=self._written.get(hwnd),
                            browser=bool(app and app.browser), text=text)
+        guard.check_dialog_text(name=name, dialog=win32gui.GetClassName(hwnd) == "#32770", text=text)
         pattern = element.GetCurrentPattern(U.UIA_ValuePatternId)
         value = pattern.QueryInterface(U.IUIAutomationValuePattern) if pattern else None
         self._go()
@@ -408,6 +409,12 @@ class Desktop:
             raise Refused("no authorised window")
         self._bring_forward(hwnd)
         time.sleep(0.1)
+        try:
+            focused = self._automation().GetFocusedElement()
+            role, current = _ROLES.get(focused.CurrentControlType, ""), self._value(focused)
+        except (comtypes.COMError, ValueError):
+            role, current = "", ""          # nothing has the focus
+        guard.check_key(key, role=role, current=current, last_written=self._written.get(hwnd), browser=app.browser)
         codes = [0x11, ord(key[-1].upper())] if key.startswith("ctrl+") else [_VK[key]]
         self._chord(codes, hwnd)
         time.sleep(0.25)

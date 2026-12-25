@@ -36,16 +36,25 @@ if ($useSqlite) {
 
 # --- 2. API --------------------------------------------------------------
 # --host 0.0.0.0 so the phone can reach it, not just this PC.
+# Running this twice must not open a second copy that dies on a taken port.
 Write-Host "  [2/4] API server..." -NoNewline
-Start-Process powershell -WindowStyle Minimized -ArgumentList '-NoExit', '-Command', `
-  "cd '$api'; .\.venv\Scripts\Activate.ps1; uvicorn src.main:app --host 0.0.0.0 --port 8000"
-Write-Host " starting" -ForegroundColor Green
+if (Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue) {
+  Write-Host " already running" -ForegroundColor Green
+} else {
+  Start-Process powershell -WindowStyle Minimized -ArgumentList '-NoExit', '-Command', `
+    "cd '$api'; .\.venv\Scripts\Activate.ps1; uvicorn src.main:app --host 0.0.0.0 --port 8000"
+  Write-Host " starting" -ForegroundColor Green
+}
 
 # --- 3. Dashboard --------------------------------------------------------
 Write-Host "  [3/4] Dashboard..." -NoNewline
-Start-Process powershell -WindowStyle Minimized -ArgumentList '-NoExit', '-Command', `
-  "cd '$web'; $(Get-DashboardCommand $web)"
-Write-Host " starting" -ForegroundColor Green
+if (Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue) {
+  Write-Host " already running" -ForegroundColor Green
+} else {
+  Start-Process powershell -WindowStyle Minimized -ArgumentList '-NoExit', '-Command', `
+    "cd '$web'; $(Get-DashboardCommand $web)"
+  Write-Host " starting" -ForegroundColor Green
+}
 
 Start-Companion $root
 

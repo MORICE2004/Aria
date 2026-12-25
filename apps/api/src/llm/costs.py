@@ -119,6 +119,21 @@ async def budget(session: AsyncSession) -> dict:
                 )
             )
         ).scalar_one()
+        # A cloud model with no known price is recorded as 0. For a limit that
+        # would mean "free for ever", so here it counts as the dearest one known.
+        unpriced = (
+            await session.execute(
+                select(func.coalesce(func.sum(ModelUsage.input_tokens), 0),
+                       func.coalesce(func.sum(ModelUsage.output_tokens), 0)).where(
+                    ModelUsage.created_at >= since, ModelUsage.estimated_cost_usd == 0,
+                    ModelUsage.tier.not_like("local%"),
+                )
+            )
+        ).one()
+        spent = float(spent) + (
+            unpriced[0] * max(p.input_per_m for p in DEFAULT_PRICES.values())
+            + unpriced[1] * max(p.output_per_m for p in DEFAULT_PRICES.values())
+        ) / 1_000_000
         out[name] = {"spent_usd": round(float(spent), 4), "limit_usd": limit or None}
         if limit and spent >= limit and out["reached"] is None:
             out["reached"] = name

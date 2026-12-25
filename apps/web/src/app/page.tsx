@@ -50,6 +50,9 @@ const NOTHING: Now = { autonomy: null, queue: null, computer: null, tasks: null,
 
 // Works without a model and without the assistant, because it is the brake.
 const STOP_EVERYTHING = /\b(emergency stop|lock ?down|stop everything|simamisha (kila kitu|zote|yote))\b/i;
+// "How do I clear the emergency stop" is about the brake, not a pull on it.
+const ABOUT_THE_STOP =
+  /^\W*(aria\W+)?(how|what|why|when|is|was|did|does|clear|lift|undo|cancel|turn off|don'?t|do not|jinsi|kwa nini)\b/i;
 
 const PANEL = "hud-bracket glass rounded-xl p-4";
 const BUTTON =
@@ -184,7 +187,6 @@ export default function CommandCenter() {
 
 function Numbers({ now }: { now: Now }) {
   const { autonomy, queue, tasks, costs } = now;
-  const model = costs?.by_model.find((m) => !m.tier.startsWith("local"))?.model;
   const cells: [string, string, string | number, string][] = [
     ["Autonomy", "/whatsapp", autonomy?.mode.replaceAll("_", " ") ?? "—", "WhatsApp mode"],
     [
@@ -198,7 +200,7 @@ function Numbers({ now }: { now: Now }) {
       "Cost",
       "/costs",
       costs ? `$${costs.totals.today.estimated_cost_usd.toFixed(3)}` : "—",
-      `last 24 hours${model ? `, mostly ${model}` : ""}`,
+      "last 24 hours",
     ],
   ];
   return (
@@ -226,6 +228,8 @@ function Talk({ onDone }: { onDone: () => void }) {
 
   useEffect(
     () => () => {
+      // Leaving is not sending: half a sentence must not be asked.
+      if (recognition.current) recognition.current.onend = null;
       recognition.current?.stop();
       defaultVoiceProvider.stop();
     },
@@ -242,7 +246,7 @@ function Talk({ onDone }: { onDone: () => void }) {
     setThinking(true);
     let answer = "";
     try {
-      if (STOP_EVERYTHING.test(query)) {
+      if (STOP_EVERYTHING.test(query) && !ABOUT_THE_STOP.test(query)) {
         await api.waEmergencyStop();
         answer = "Stopped. Nothing will be sent and I am off your PC.";
         setReply(answer);
@@ -409,8 +413,13 @@ function Attention({ insights, tasks }: { insights: Insight[] | null; tasks: Tas
   return (
     <section aria-label="Needs attention" className={PANEL}>
       <h2 className="mb-3 font-medium">Needs attention</h2>
-      {insights === null && tasks === null && <p className="text-sm text-zinc-500">—</p>}
-      {insights?.length === 0 && due.length === 0 && <p className="text-sm text-zinc-500">Nothing right now.</p>}
+      {(insights === null || tasks === null) && (
+        <p className="text-sm text-amber-300">
+          {insights === null && tasks === null ? "This" : tasks === null ? "Your tasks" : "ARIA's notices"} could not
+          be loaded.
+        </p>
+      )}
+      {tasks !== null && insights?.length === 0 && due.length === 0 && <p className="text-sm text-zinc-500">Nothing right now.</p>}
       <ul className="space-y-2 text-sm">
         {insights?.slice(0, 5).map((i) => (
           <li key={i.id}>
@@ -464,7 +473,11 @@ function Live({ events, stream }: { events: AriaLiveEvent[]; stream: StreamState
         <h2 className="font-medium">Live activity</h2>
         <span className={`text-xs ${stream === "live" ? "text-emerald-300" : "text-amber-300"}`}>{STREAM[stream]}</span>
       </div>
-      {events.length === 0 && <p className="text-sm text-zinc-500">Nothing has happened since ARIA started.</p>}
+      {events.length === 0 && (
+        <p className="text-sm text-zinc-500">
+          {stream === "live" ? "Nothing has happened since ARIA started." : "Not connected to ARIA's live feed."}
+        </p>
+      )}
       <ul className="max-h-64 space-y-1 overflow-y-auto text-xs">
         {events.map((event) => (
           <li key={event.id}>

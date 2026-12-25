@@ -34,6 +34,7 @@ class SearchHit:
     # search so a caller can tell whose voice it is holding — the drafting
     # agent uses it to keep one person's phrases out of another's reply.
     style_scope: str = ""
+    provenance: str = ""
 
 
 class MemoryService:
@@ -107,6 +108,7 @@ class MemoryService:
                     content=chunk.content,
                     score=round(1.0 - dist, 4),
                     style_scope=item.style_scope,
+                    provenance=item.provenance,
                 )
                 for chunk, item, dist in result.all()
             ]
@@ -125,6 +127,7 @@ class MemoryService:
                 content=chunk.content,
                 score=round(_cosine_similarity(query_vector, chunk.embedding), 4),
                 style_scope=item.style_scope,
+                provenance=item.provenance,
             )
             for chunk, item in result.all()
         ]

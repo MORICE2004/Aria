@@ -11,6 +11,8 @@ so history never silently loses an exchange.
 """
 
 import logging
+import re
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
@@ -19,13 +21,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import commands
-from src.assistant import agent
+from src.assistant import agent, tools
+from src.core import clock
 from src.db import SessionMaker, get_session
 from src.llm import get_router
 from src.llm.base import ChatMessage
 from src.memory import get_memory_service
 from src.memory.service import MemoryService
 from src.models import Conversation, Message
+from src.routers.webhooks import WEBHOOK_PROVENANCE
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/conversations", tags=["chat"])
@@ -38,6 +42,15 @@ SYSTEM_PROMPT = (
 
 # A spoken conversation can go on all day. Only the recent part is sent.
 SPOKEN_HISTORY = 16
+
+# Commands whose answer is only ARIA's words or his own. Anything else she
+# answers herself may quote a message, a document or a web page.
+OWN_WORDS = {"stop", "pause", "resume_refused", "bots_status", "remind", "remember"}
+
+# A yes to what ARIA just asked. Only these words, alone, soon after.
+YES = re.compile(r"(yes|yeah|yep|ndiyo|ndio|sawa|go ahead|do it|yes do it|yes go ahead|yes please|fanya hivyo|"
+                 r"ndiyo fanya|ndio fanya|sawa fanya)( aria)?", re.IGNORECASE)
+YES_WITHIN = timedelta(minutes=5)
 
 
 # ---------- request/response shapes (validated by FastAPI) ----------
@@ -144,6 +157,7 @@ async def respond(
                 conversation_id=conversation_id,
                 role="assistant",
                 content=handled.reply,
+                heard_others=handled.command not in OWN_WORDS,
             )
         )
         await session.commit()
@@ -199,11 +213,14 @@ async def respond(
         .where(Message.conversation_id == conversation_id)
         .order_by(Message.created_at)
     )
-    history = [ChatMessage(role=m.role, content=m.content) for m in result.scalars()]
+    earlier = list(result.scalars())
+    confirmed = _confirmed(earlier[-1] if earlier else None, content)
     if spoken:
-        history = history[-SPOKEN_HISTORY:]
-        while history and history[0].role != "user":
-            history.pop(0)
+        earlier = earlier[-SPOKEN_HISTORY:]
+        while earlier and earlier[0].role != "user":
+            earlier.pop(0)
+    heard_others = any(m.heard_others for m in earlier) or any(not _his_own(h) for h in relevant)
+    history = [ChatMessage(role=m.role, content=m.content) for m in earlier]
     history.append(ChatMessage(role="user", content=content))
 
     _record_user_message(session, conversation, content)
@@ -220,12 +237,13 @@ async def respond(
     async def stream():
         """Yield chunks to the browser; persist the full reply at the end."""
         parts: list[str] = []
+        turn = None
         try:
             # Its own session: the request's may be closed while this is streaming.
             async with SessionMaker() as work:
+                turn = tools.Turn(session=work, memory=memory, read_others=heard_others)
                 async for chunk in agent.reply(
-                    work, model_router, memory, history, system=system_prompt, spoken=spoken,
-                    read_others=any(h.kind not in ("note", "style") for h in relevant),
+                    turn, model_router, history, system=system_prompt, spoken=spoken, confirmed=confirmed,
                 ):
                     parts.append(chunk)
                     yield chunk
@@ -246,6 +264,8 @@ async def respond(
                             conversation_id=conversation_id,
                             role="assistant",
                             content="".join(parts),
+                            heard_others=turn.read_others,
+                            proposal=turn.proposal,
                         )
                     )
                     await s.commit()
@@ -260,6 +280,23 @@ async def delete_conversation(
     conversation = await _get_conversation_or_404(session, conversation_id)
     await session.delete(conversation)
     await session.commit()
+
+
+def _his_own(hit) -> bool:
+    """Judged by where it came from: a "note" can be a web page or a webhook's."""
+    if hit.kind == "style":
+        return hit.provenance != WEBHOOK_PROVENANCE
+    return hit.provenance == commands.CHAT_MEMORY_PROVENANCE
+
+
+def _confirmed(last: Message | None, content: str) -> dict | None:
+    """The action ARIA asked about, if this is a plain yes to it. Used up either way."""
+    if last is None or not last.proposal:
+        return None
+    asked, last.proposal = last.proposal, None
+    words = " ".join(re.sub(r"[^\w\s]", " ", content).split())
+    fresh = clock.now() - clock.as_utc(last.created_at) <= YES_WITHIN
+    return asked if fresh and YES.fullmatch(words) else None
 
 
 def _record_user_message(

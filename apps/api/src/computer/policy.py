@@ -34,9 +34,12 @@ _CONSEQUENTIAL = re.compile(
     r"\b(send|submit|pay|buy|purchase|order|checkout|transfer|withdraw|deposit|delete|remove|erase|"
     r"discard|don'?t save|format|uninstall|install|sign|accept|agree|authori[sz]e|publish|post|share|"
     r"reply|confirm|apply|overwrite|replace|save|reset|shut ?down|restart|close|sign ?out|log ?out|"
-    r"tuma|lipa|futa|nunua|kubali|thibitisha)\b",
+    r"ok|okay|yes|proceed|bid|book|place|donate|subscribe|empty|"
+    r"tuma|lipa|futa|nunua|kubali|thibitisha|ndiyo|ndio|endelea|sawa)\b",
     re.IGNORECASE,
 )
+# Asked about when clicked, but on too many harmless pages to hold up Enter.
+_CLICK_ONLY = re.compile(r"\b(clear|continue|allow)\b", re.IGNORECASE)
 
 # Never typed by ARIA, whoever asks: long digit runs (cards, accounts, codes)
 # and anything labelled as a secret.
@@ -50,7 +53,7 @@ _SECRET_FIELD = re.compile(
     re.IGNORECASE,
 )
 
-_KEYS_NEEDING_APPROVAL = {"ctrl+s", "ctrl+w", "delete"}
+_KEYS_NEEDING_APPROVAL = {"ctrl+s", "ctrl+w", "ctrl+v", "delete", "backspace"}
 
 
 def judge(step: Step, *, allowed_apps: list[str], screen: Observation | None) -> Ruling:
@@ -83,11 +86,14 @@ def judge(step: Step, *, allowed_apps: list[str], screen: Observation | None) ->
             return Ruling(Verdict.DENY, "the text looks like a password, code or card number")
         return Ruling(Verdict.ALLOW, "types into an authorised window")
 
-    if kind == "click" and _CONSEQUENTIAL.search(target.name):
+    # A calculator's Clear and Backspace lose nothing.
+    calculator = screen.app == "calculator"
+    if kind == "click" and (_CONSEQUENTIAL.search(target.name)
+                            or not calculator and _CLICK_ONLY.search(target.name)):
         return Ruling(Verdict.ASK, f"'{target.name}' may be hard to undo")
     if kind == "press_key":
-        if step.key in _KEYS_NEEDING_APPROVAL:
-            return Ruling(Verdict.ASK, f"{step.key} can save, close or delete")
+        if step.key in _KEYS_NEEDING_APPROVAL and not (calculator and step.key in ("delete", "backspace")):
+            return Ruling(Verdict.ASK, f"{step.key} can save, close, paste or delete")
         # Enter presses whatever is in focus, so a dialog with a consequential
         # button gets the same question as clicking it.
         if step.key == "enter" and any(

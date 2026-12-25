@@ -89,7 +89,24 @@ async def test_extract_chat_insights(client: TestClient) -> None:
         assert any("Fact:" in i for i in insights)
 
 
-def test_n8n_inbound_webhook(client: TestClient) -> None:
+def test_the_webhook_is_closed_until_it_has_a_secret(client: TestClient, monkeypatch) -> None:
+    """It has no login, so an empty secret used to mean open to the whole Wi-Fi."""
+    from src.core.config import get_settings
+
+    ask = {"action": "query_memory", "data": {"query": "password"}}
+    monkeypatch.setattr(get_settings(), "webhook_secret", "")
+    assert client.post("/webhooks/n8n", json=ask).status_code == 503
+    monkeypatch.setattr(get_settings(), "webhook_secret", "test-webhook-secret")
+    assert client.post("/webhooks/n8n", json=ask).status_code == 401
+    assert client.post("/webhooks/n8n", json={**ask, "secret": "wrong"}).status_code == 401
+
+
+def test_n8n_inbound_webhook(client: TestClient, monkeypatch) -> None:
+    from src.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "webhook_secret", "test-webhook-secret")
+    client.headers["X-ARIA-Webhook-Secret"] = "test-webhook-secret"
+
     # 1. Status query
     status_res = client.post("/webhooks/n8n", json={"action": "status", "data": {}})
     assert status_res.status_code == 200

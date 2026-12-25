@@ -66,6 +66,22 @@ describe("the Command Center", () => {
     },
   );
 
+  it("a question about the emergency stop is not a stop", async () => {
+    serve({ "POST /conversations": { body: { id: "c1" } }, "POST /conversations/c1/messages": { body: "On this page." } });
+    render(<CommandCenter />);
+    await userEvent.type(screen.getByLabelText("Message to ARIA"), "how do I clear the emergency stop?{Enter}");
+    expect(await screen.findByText("On this page.")).toBeInTheDocument();
+    expect(sent("POST").map((c) => c.path)).not.toContain("/whatsapp/emergency-stop");
+  });
+
+  it("does not say all is well when it could not look", async () => {
+    serve({ "GET /insights": { body: [] }, "GET /proactive/insights": { body: [] } });
+    render(<CommandCenter />);
+    expect(await screen.findByText(/could not\s+be loaded/)).toBeInTheDocument();
+    expect(screen.queryByText("Nothing right now.")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Nothing has happened/)).not.toBeInTheDocument();
+  });
+
   it("words cannot clear the emergency stop", async () => {
     serve({
       "GET /whatsapp/autonomy": { body: { ...AUTONOMY, emergency_stop: true } },

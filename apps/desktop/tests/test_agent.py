@@ -2,6 +2,7 @@
 
 import json
 import threading
+import time
 
 import httpx
 import pytest
@@ -151,3 +152,29 @@ def test_plain_http_is_only_for_this_pc(tmp_path):
     config._data["api"] = "http://192.168.1.5:8000"
     with pytest.raises(ValueError):
         _ = config.api
+
+
+def test_a_stop_is_sent_until_aria_has_heard_it(make):
+    a = make()
+    answers = [httpx.ConnectError("down"), httpx.ConnectError("down"), httpx.Response(200, json={"emergency_stop": True})]
+
+    def flaky(path, **kw):
+        if path == "beat":
+            return httpx.Response(200, request=httpx.Request("POST", "http://x"),
+                                  json={"emergency_stop": False, "hold": [], "work": True, "preview": False})
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    a._post = flaky
+    a.emergency()
+    time.sleep(0.1)
+    assert not a.stop_told(0) and "Still telling" in a.status
+    a.set_enabled(True)
+    a.beat()
+    assert a.halted and not a._work.is_set()        # his stop stands even if ARIA says otherwise
+    a._tell_stop()
+    assert not a.stop_told(0)
+    a._tell_stop()
+    assert a.stop_told(0) and a.status == "STOPPED"

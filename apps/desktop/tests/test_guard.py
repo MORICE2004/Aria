@@ -96,3 +96,28 @@ def test_secrets_on_screen_are_hidden():
 def test_the_name_of_her_own_note_is_not_taken_for_a_card_number():
     assert guard.redact("note-20261224-101112.txt") == "note-20261224-101112.txt"
     assert "4111" not in guard.redact("note 4111111111111111")
+
+
+@pytest.mark.parametrize("text", [
+    r"C:\\Users\\x\\Startup\\a.txt", "../a.txt", "run.bat", "a.txt.cmd", '"a.txt" "b.txt"', "%TEMP%.txt", "a.txt:x", "notes",
+])
+def test_a_file_dialog_only_takes_a_plain_file_name(text):
+    with pytest.raises(Refused):
+        guard.check_dialog_text(name="File name:", dialog=True, text=text)
+
+
+def test_an_ordinary_file_name_and_other_fields_still_work():
+    guard.check_dialog_text(name="File name:", dialog=True, text="Budget 2026.xlsx")
+    guard.check_dialog_text(name="Find", dialog=True, text="total")
+    guard.check_dialog_text(name="Address and search bar", dialog=False, text="https://example.com/a")
+    with pytest.raises(Refused):
+        guard.check_dialog_text(name="Address", dialog=True, text=r"C:\\Windows")
+
+
+@pytest.mark.parametrize("key", ["backspace", "delete", "enter", "ctrl+v"])
+def test_no_key_wipes_a_document_he_wrote(key):
+    with pytest.raises(Refused):
+        guard.check_key(key, role="Document", current="my thesis", last_written=None, browser=False)
+    guard.check_key(key, role="Document", current="hers", last_written="hers", browser=False)
+    guard.check_key(key, role="Document", current="https://example.com", last_written=None, browser=True)
+    guard.check_key("down", role="Document", current="my thesis", last_written=None, browser=False)

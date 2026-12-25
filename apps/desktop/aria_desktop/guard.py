@@ -119,12 +119,37 @@ def check_step(step: dict, allowed: list[str]) -> None:
             raise Refused("the text looks like a password, key or card number")
 
 
+# A plain name with a harmless ending: no folder, drive, quote or wildcard, so
+# a file dialog cannot be steered to a script, a login item or his other files.
+_PLAIN_FILE = re.compile(r"[\w][\w .()-]{0,100}\.(txt|docx|xlsx|csv|pdf)", re.IGNORECASE)
+_FILE_NAME_FIELD = re.compile(r"\bfile ?name\b", re.IGNORECASE)
+_REPLACES_TEXT = frozenset({"backspace", "delete", "enter", "tab", "ctrl+v"})
+
+
+def check_dialog_text(*, name: str, dialog: bool, text: str) -> None:
+    if _FILE_NAME_FIELD.search(name):
+        if not _PLAIN_FILE.fullmatch(text):
+            raise Refused("only a plain file name ending in .txt, .docx, .xlsx, .csv or .pdf may go there")
+    elif dialog and re.search(r"[\\/:*?\"<>|%]", text):
+        raise Refused("ARIA does not type folders or addresses into a dialog")
+
+
+def check_key(key: str, *, role: str, current: str, last_written: str | None, browser: bool) -> None:
+    """With text selected, any of these keys wipes it. His own text is not hers to wipe."""
+    if key in _REPLACES_TEXT and role == "Document" and not browser and _not_hers(current, last_written):
+        raise Refused("this document has text ARIA did not write")
+
+
+def _not_hers(current: str, last_written: str | None) -> bool:
+    return bool(current.strip()) and current.split() != (last_written or "").split()
+
+
 def check_typing(*, role: str, name: str, is_password: bool, current: str, last_written: str | None,
                  browser: bool, text: str) -> None:
     if is_password or _SECRET_FIELD.search(name):
         raise Refused("ARIA never fills in passwords, codes or card details")
     # A document is his work. A search box or an address bar is not.
-    if role == "Document" and current.strip() and current.split() != (last_written or "").split():
+    if role == "Document" and _not_hers(current, last_written):
         raise Refused("this document already has text ARIA did not write")
     if browser and re.search(r"address", name, re.IGNORECASE) and host_excluded(text):
         raise Refused("that address is off limits")

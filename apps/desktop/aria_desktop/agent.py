@@ -36,6 +36,8 @@ class Agent:
         self.status = "Off"
         self.halted = False
         self.voice = None                    # talk.Voice, once it exists
+        self._stop_untold = False            # he said stop and ARIA has not confirmed it yet
+        self._stop_told = threading.Event()
         self._work = threading.Event()
         self._preview = False
         self._task_id = ""
@@ -59,19 +61,29 @@ class Agent:
     def emergency(self) -> None:
         """Stops here first, without waiting for the network, then everywhere."""
         self.set_enabled(False)
-        self.status = "STOPPED"
+        self.status = "Stopped here. Still telling ARIA to stop the rest."
+        self.halted = True
+        self._stop_told.clear()
+        self._stop_untold = True
         threading.Thread(target=self._tell_stop, daemon=True).start()
 
+    def stop_told(self, wait_s: float) -> bool:
+        """Whether ARIA has confirmed the stop everywhere, not only on this PC."""
+        return self._stop_told.wait(wait_s)
+
     def _tell_stop(self) -> None:
-        for _ in range(5):
-            try:
-                if self._post("stop").status_code == 200:
-                    self.halted = True
-                    return
-            except httpx.HTTPError:
-                pass
-            time.sleep(1)
-        self.status = "Stopped here. ARIA could not be reached to stop the rest."
+        """Tried at once and then with every heartbeat until ARIA confirms it."""
+        try:
+            code = self._post("stop", timeout=4).status_code
+        except httpx.HTTPError:
+            return
+        if code == 200:
+            self._stop_untold = False
+            self._stop_told.set()
+            self.status = "STOPPED"
+        elif code == 401:
+            self._stop_untold = False
+            self.status = "Stopped here only. This PC is not paired, so the rest was not told."
 
     def pair(self, code: str, name: str) -> None:
         reply = self.http.post(f"{self.config.api}/computer/device/pair", json={"code": code, "name": name})
@@ -104,7 +116,7 @@ class Agent:
         reply.raise_for_status()
         data = reply.json()
         self._contact = time.monotonic()
-        self.halted = data["emergency_stop"]
+        self.halted = data["emergency_stop"] or self._stop_untold
         if voice and voice.on:
             voice.tell(data.get("say", []))
         self._preview = data["preview"] and self.enabled
@@ -118,6 +130,8 @@ class Agent:
     def _heartbeat(self) -> None:
         while not self.quit.is_set():
             if self.config.token:
+                if self._stop_untold:
+                    self._tell_stop()
                 try:
                     self.beat()
                 except (httpx.HTTPError, ValueError, KeyError) as exc:

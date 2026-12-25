@@ -211,7 +211,8 @@ class Voice:
         """Do what he said. True if the conversation may simply go on."""
         if EVERYTHING.match(text):
             self.agent.emergency()
-            self._say("Stopped.")
+            self._say("Stopped." if self.agent.stop_told(2.0) else
+                      "Stopped on this PC. I have not reached the rest of me yet. I keep trying.")
             return False
         if ENOUGH.match(text):
             self.hush()

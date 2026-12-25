@@ -290,7 +290,7 @@ async def _handle_spoken(session: AsyncSession, message: str) -> Handled | None:
             "Stopped. Nothing can be sent and I am off your PC. Only you can clear it, on the dashboard.", "stop")
     if PAUSE.match(message):
         await _pause(session)
-        return Handled("Paused. I will not send anything until you resume me on the dashboard.", "pause")
+        return Handled("Paused. I will not send anything or restart a bot until you resume me on the dashboard.", "pause")
     if RESUME.match(message):
         return Handled("Turning me back on has to be done by hand, on the WhatsApp page.", "resume_refused")
     return await _handle_subject_command(session, message, None, None)      # reminders only
@@ -487,9 +487,11 @@ async def _pause(session: AsyncSession) -> str:
 
     await set_autonomy(AutonomyIn(paused=True), session)
     return (
-        "Paused. I will not send anything or act on my own, and anything queued "
-        "is cancelled. Your autonomy settings are untouched, so resuming from "
-        "the WhatsApp page puts everything back exactly as it was."
+        "Paused. I will not send anything or restart a bot, and replies that were "
+        "queued are cancelled. Alerts about your bots wait until you resume. Work "
+        "you ask me to do on your PC still runs; say stop everything to end that "
+        "too. Your autonomy settings are untouched, so resuming from the WhatsApp "
+        "page puts everything back exactly as it was."
     )
 
 

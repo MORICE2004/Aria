@@ -271,12 +271,13 @@ async def advance(session: AsyncSession, model_router, task: ComputerTask, devic
     # What a yes covers: this control by name, or for a key, this very window.
     element = screen.find(step.ref) if hasattr(step, "ref") else None
     target = element.name if element else f"{screen.app}: {screen.title}"
-    if ruling.verdict is Verdict.ASK:
+    if ruling.verdict is Verdict.ASK or held:
         # The yes was for one named control. Refs are renumbered on every look,
         # so it only holds if the same control still answers to that ref.
         if not held or held.get("target") != target:
-            task.current_step = {"step": data, "target": target, "reason": ruling.reason}
-            _move(session, task, "awaiting_approval", ruling.reason)
+            reason = ruling.reason if ruling.verdict is Verdict.ASK else "the screen changed since you said yes"
+            task.current_step = {"step": data, "target": target, "reason": reason}
+            _move(session, task, "awaiting_approval", reason)
             await session.commit()
             return None
 

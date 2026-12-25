@@ -8,6 +8,7 @@ Inspired by n8n self-hosted AI workflows:
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 from datetime import datetime, timezone
 from typing import Any
@@ -26,6 +27,8 @@ from src.memory import get_memory_service
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
+
+WEBHOOK_PROVENANCE = "Ingested via n8n webhook"
 
 
 async def _post_webhook(url: str, secret: str, payload: dict[str, Any]) -> None:
@@ -96,10 +99,13 @@ async def handle_n8n_webhook(
     """Inbound webhook receiver for n8n workflows."""
     settings = get_settings()
     expected_secret = settings.webhook_secret.strip()
-    if expected_secret:
-        header_secret = request.headers.get("X-ARIA-Webhook-Secret", "")
-        if body.secret != expected_secret and header_secret != expected_secret:
-            raise HTTPException(401, "Invalid webhook secret")
+    # This route has no login, and it reads his memory. No secret means closed,
+    # not open: it used to answer anyone on the same Wi-Fi.
+    if not expected_secret:
+        raise HTTPException(503, "Webhooks are off. Set WEBHOOK_SECRET in .env to use them.")
+    given = request.headers.get("X-ARIA-Webhook-Secret", "") or body.secret
+    if not hmac.compare_digest(given.encode(), expected_secret.encode()):
+        raise HTTPException(401, "Invalid webhook secret")
 
     action = body.action.lower()
     data = body.data
@@ -133,7 +139,7 @@ async def handle_n8n_webhook(
             content=content,
             kind=kind,
             explicit=True,
-            provenance="Ingested via n8n webhook",
+            provenance=WEBHOOK_PROVENANCE,
             style_scope=scope,
         )
         return InboundWebhookOut(ok=True, action=action, result={"item_id": item.id, "title": item.title})

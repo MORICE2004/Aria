@@ -32,7 +32,12 @@ model (Claude). The microphone light in the window and the sign at the corner of
 | Models, pinned by SHA-256 | `models.py` | Moonshine (English), Omnilingual (Kiswahili), Piper voices |
 | What she can do | `apps/api/src/assistant` | a closed list of tools; none sends, pays, deletes or clears the stop |
 
-Once a reply has read other people's words (WhatsApp, web), no tool that changes anything runs in that turn.
+Once a conversation has other people's words in it (WhatsApp, web, documents), she asks before she changes anything.
+The question names the exact action and is written by code, not by the model. A plain "yes" or "ndiyo" within five
+minutes runs that one action and nothing else. A new conversation starts clean. Pausing and cancelling never need a yes.
+
+An emergency stop from the PC works there at once. She says "Stopped" only when ARIA has confirmed it everywhere;
+until then she says so and keeps sending it.
 
 The recognisers need about 800 MB while in use and are released after two minutes of quiet.
 

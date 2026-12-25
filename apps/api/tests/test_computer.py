@@ -218,6 +218,26 @@ def test_a_yes_does_not_carry_over_to_a_different_button(client, pc):
     assert pc.task(task["id"])["state"] == "awaiting_approval"
 
 
+def test_a_yes_is_asked_again_when_the_control_became_a_harmless_one(client, pc):
+    """What he agreed to is gone. Whatever is there now, he did not agree to it."""
+    pc.script({"action": "click", "ref": "e2"})
+    task = pc.start()
+    pc.next()
+    pc.control(task["id"], "approve")
+    moved = {**SCREEN, "elements": [{"ref": "e2", "role": "Button", "name": "Bold"}]}
+    assert pc.next(screen=moved) is None
+    now = pc.task(task["id"])
+    assert now["state"] == "awaiting_approval" and "changed since you said yes" in now["state_reason"]
+
+
+@pytest.mark.parametrize("app,key,verdict", [
+    ("notepad", "backspace", Verdict.ASK), ("notepad", "ctrl+v", Verdict.ASK), ("calculator", "backspace", Verdict.ALLOW),
+])
+def test_keys_that_wipe_or_paste_need_a_yes(app, key, verdict):
+    screen = {"id": "s", "app": app, "title": "t", "elements": []}
+    assert rule({"action": "press_key", "key": key}, apps=(app,), screen=screen) is verdict
+
+
 def test_saying_no_lets_the_task_go_on_without_the_step(client, pc):
     pc.script({"action": "click", "ref": "e2"}, {"action": "click", "ref": "e3"})
     task = pc.start()
