@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.core.halt import require_running
 from src.models import ActionRequest, AuditEvent
 
 logger = logging.getLogger(__name__)
@@ -90,6 +91,9 @@ class ActionGateway:
         await session.commit()
 
         try:
+            # The one place every external action passes through, so the one
+            # place the emergency stop has to be checked.
+            await require_running(session)
             result = await _executors[request.action_type](request.payload)
             request.status = "executed"
             request.result = result

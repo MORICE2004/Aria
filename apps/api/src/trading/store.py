@@ -8,7 +8,8 @@ table is a history of what happened, not a log of polling.
 On a change of verdict it also emits an event on the bus, which is what puts
 "gold_bot went stale" on the HUD and, later, into the incident engine.
 
-The poller only reads. It cannot start, stop or signal a bot.
+After recording, it hands dead bots to `src.trading.recovery`, which may start
+one under the owner's standing policy. Nothing here can stop or signal a bot.
 """
 
 from __future__ import annotations
@@ -124,13 +125,15 @@ async def poll_once(session: AsyncSession, now: datetime | None = None) -> dict[
         logger.exception("Error evaluating trading incidents")
 
     # 2. Check autonomous keep-alive / auto-recovery for dead bots (Step 6)
-    try:
-        from src.trading.recovery import attempt_auto_recovery
-        for reading in readings.values():
-            if reading.status in (Status.STALE, Status.STOPPED):
-                await attempt_auto_recovery(session, reading, now)
-    except Exception:
-        logger.exception("Error in trading auto-recovery evaluation")
+    from src.trading.recovery import attempt_auto_recovery
+    for bot_id, reading in readings.items():
+        if reading.status not in (Status.STALE, Status.STOPPED):
+            continue
+        try:
+            await attempt_auto_recovery(session, reading, reg.bots[bot_id], now)
+        except Exception:  # noqa: BLE001 - one bot's failure must not stop the others
+            await session.rollback()
+            logger.exception("Error in auto-recovery for %s", bot_id)
 
     # 3. Check and dispatch scheduled WhatsApp reports (06:00, 13:00, 18:00 EAT)
     try:

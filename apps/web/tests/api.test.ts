@@ -205,3 +205,15 @@ describe("request shapes", () => {
     expect(headersOf(fetchMock)["Content-Type"]).toBeUndefined();
   });
 });
+
+describe("the login page", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("is not reloaded for ever by a request that needs a login", async () => {
+    const location = stubLocation() as ReturnType<typeof stubLocation> & { pathname: string };
+    location.pathname = "/login";
+    mockJson({ detail: "Not authenticated" }, 401);
+    await expect(api.listMemories()).rejects.toThrow();
+    expect(location.href).toBe("");
+  });
+});

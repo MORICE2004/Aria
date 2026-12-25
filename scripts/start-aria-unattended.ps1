@@ -5,6 +5,7 @@
 #   2. ARIA API Server (FastAPI + trading poller + proactive scheduler + outbox)
 #   3. WhatsApp Bridge Sender (Node.js Baileys linked sender)
 #   4. ARIA Web Dashboard (Next.js UI on port 3000)
+#   5. ARIA's own window, tray icon and voice on this PC
 #
 # Pure ASCII on purpose for Windows PowerShell 5.1 compatibility.
 
@@ -19,7 +20,7 @@ if ($root -match "scripts$") { $root = Split-Path -Parent $root }
 $api = Join-Path $root "apps\api"
 $web = Join-Path $root "apps\web"
 $bridge = Join-Path $root "apps\wa-bridge"
-$python = Join-Path $api ".venv\Scripts\python.exe"
+. (Join-Path $root "scripts\startup-common.ps1")
 
 Write-Host ""
 Write-Host "==================================================" -ForegroundColor Cyan
@@ -29,8 +30,9 @@ Write-Host "==================================================" -ForegroundColor
 # 1. Databases (Docker)
 Write-Host "  [1/4] Checking Databases (Docker)..." -NoNewline
 Push-Location $root
-docker compose up -d 2>&1 | Out-Null
-if ($LASTEXITCODE -eq 0) {
+$engine = Start-DockerEngine
+if ($engine) { docker compose up -d --wait 2>&1 | Out-Null }
+if ($engine -and $LASTEXITCODE -eq 0) {
   Write-Host " RUNNING" -ForegroundColor Green
 } else {
   Write-Host " FAILED - ensure Docker Desktop is started" -ForegroundColor Red
@@ -44,7 +46,7 @@ if ($apiRunning) {
   Write-Host " ALREADY RUNNING (PID: $($apiRunning.OwningProcess))" -ForegroundColor Green
 } else {
   Start-Process powershell -WindowStyle Minimized -ArgumentList '-NoExit', '-Command', `
-    "cd '$api'; .\.venv\Scripts\python.exe -m uvicorn src.main:app --host 0.0.0.0 --port 8000"
+    "cd '$api'; while (`$true) { .\.venv\Scripts\python.exe -m uvicorn src.main:app --host 0.0.0.0 --port 8000; Write-Host 'API stopped; starting it again in 10 seconds'; Start-Sleep -Seconds 10 }"
   Write-Host " LAUNCHED" -ForegroundColor Green
 }
 
@@ -67,14 +69,17 @@ if ($webRunning) {
   Write-Host " ALREADY RUNNING (PID: $($webRunning.OwningProcess))" -ForegroundColor Green
 } else {
   Start-Process powershell -WindowStyle Minimized -ArgumentList '-NoExit', '-Command', `
-    "cd '$web'; npm run dev -- -H 0.0.0.0 -p 3000"
+    "cd '$web'; $(Get-DashboardCommand $web)"
   Write-Host " LAUNCHED" -ForegroundColor Green
 }
+
+# 5. ARIA's own window (starts switched off)
+Start-Companion $root
 
 Write-Host ""
 Write-Host "Waiting for services to answer..." -NoNewline
 $apiReady = $false
-foreach ($i in 1..20) {
+foreach ($i in 1..60) {
   try {
     $res = Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" -TimeoutSec 2 -ErrorAction Stop
     if ($res.status -eq "ok") { $apiReady = $true; break }

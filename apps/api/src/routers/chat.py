@@ -19,10 +19,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import commands
+from src.assistant import agent
 from src.db import SessionMaker, get_session
 from src.llm import get_router
 from src.llm.base import ChatMessage
-from src.llm.router import TaskClass
 from src.memory import get_memory_service
 from src.memory.service import MemoryService
 from src.models import Conversation, Message
@@ -35,6 +35,9 @@ SYSTEM_PROMPT = (
     "practical. MORICE is a beginner programmer: when a technical topic comes "
     "up, explain it simply and never assume prior knowledge."
 )
+
+# A spoken conversation can go on all day. Only the recent part is sent.
+SPOKEN_HISTORY = 16
 
 
 # ---------- request/response shapes (validated by FastAPI) ----------
@@ -57,6 +60,8 @@ class MessageOut(BaseModel):
 class SendMessageIn(BaseModel):
     # min/max length: reject empty spam and absurdly large payloads at the boundary.
     content: str = Field(min_length=1, max_length=32_000)
+    # He will hear the answer, so it is short and has nothing only an eye can read.
+    spoken: bool = False
 
 
 # ---------- endpoints ----------
@@ -116,15 +121,24 @@ async def send_message(
     at exactly the same memory.
     """
     conversation = await _get_conversation_or_404(session, conversation_id)
+    return await respond(session, conversation, body.content, model_router, memory, spoken=body.spoken)
+
+
+async def respond(
+    session: AsyncSession, conversation: Conversation, content: str, model_router, memory: MemoryService,
+    *, spoken: bool = False,
+) -> StreamingResponse:
+    """Answer one message in a conversation. Typed or spoken, it is the same ARIA."""
+    conversation_id = conversation.id
 
     # Checked before the retrieval below, which would otherwise embed and search
     # for a message that is never going to a model.
     handled = await commands.handle(
-        session, body.content, memory=memory, model_router=model_router
+        session, content, memory=memory, model_router=model_router, spoken=spoken
     )
     if handled is not None:
-        logger.info("Handled %r as the %s command", body.content[:60], handled.command)
-        _record_user_message(session, conversation, body.content)
+        logger.info("Handled %r as the %s command", content[:60], handled.command)
+        _record_user_message(session, conversation, content)
         session.add(
             Message(
                 conversation_id=conversation_id,
@@ -149,15 +163,17 @@ async def send_message(
     emit_event(
         AriaEventType.MESSAGE_RECEIVED,
         source="CHAT",
-        summary=f"User directive: '{body.content[:50]}...'",
+        summary=f"User directive: '{content[:50]}...'",
         status="active",
         correlation_id=corr_id,
-        payload={"conversation_id": conversation_id, "preview": body.content[:60]},
+        payload={"conversation_id": conversation_id, "preview": content[:60]},
     )
 
     # RAG: fetch memories relevant to this message and give them to the model.
     # Only well-matching hits are included — irrelevant context hurts quality.
-    hits = await memory.search(session, body.content, k=4)
+    # Skipped when he is talking: it costs him seconds of silence, and the
+    # assistant can look things up itself when a question needs it.
+    hits = [] if spoken else await memory.search(session, content, k=4)
     relevant = [h for h in hits if h.score >= 0.55]
     system_prompt = SYSTEM_PROMPT
     if relevant:
@@ -184,14 +200,15 @@ async def send_message(
         .order_by(Message.created_at)
     )
     history = [ChatMessage(role=m.role, content=m.content) for m in result.scalars()]
-    history.append(ChatMessage(role="user", content=body.content))
+    if spoken:
+        history = history[-SPOKEN_HISTORY:]
+        while history and history[0].role != "user":
+            history.pop(0)
+    history.append(ChatMessage(role="user", content=content))
 
-    _record_user_message(session, conversation, body.content)
+    _record_user_message(session, conversation, content)
     await session.commit()
 
-    # Conversation is CONVERSE-class work: local by default (free and private),
-    # cloud if CONVERSE_LOCAL=false.
-    routed = model_router.resolve(TaskClass.CONVERSE, session)
     emit_event(
         AriaEventType.ARIA_THINKING,
         source="ARIA",
@@ -204,11 +221,14 @@ async def send_message(
         """Yield chunks to the browser; persist the full reply at the end."""
         parts: list[str] = []
         try:
-            async for chunk in routed.provider.stream_chat(
-                history, system=system_prompt
-            ):
-                parts.append(chunk)
-                yield chunk
+            # Its own session: the request's may be closed while this is streaming.
+            async with SessionMaker() as work:
+                async for chunk in agent.reply(
+                    work, model_router, memory, history, system=system_prompt, spoken=spoken,
+                    read_others=any(h.kind not in ("note", "style") for h in relevant),
+                ):
+                    parts.append(chunk)
+                    yield chunk
         finally:
             emit_event(
                 AriaEventType.RESPONSE_GENERATED,

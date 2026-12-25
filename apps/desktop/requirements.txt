@@ -1,0 +1,10 @@
+# ARIA desktop companion. Runs on this PC only, in its own environment.
+comtypes~=1.4      # calls Windows UI Automation: controls by name, not by pixel
+pywin32>=308       # windows, tray icon, hotkey, and encrypting the device token
+pillow>=11,<13     # a picture of one authorised window, when asked for
+httpx>=0.28,<1     # talks to the ARIA API; the companion opens no port of its own
+sherpa-onnx==1.13.8  # wake word, speech to text, text to speech, all on this PC. 2.x dropped the voices used here
+sounddevice~=0.5     # microphone and speakers
+numpy>=2,<3
+
+pytest~=8.3

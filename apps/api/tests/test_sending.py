@@ -591,3 +591,75 @@ def test_repeated_corrections_withdraw_autonomy_automatically(
     ).json()
     assert evaluated["decision"] == "suggest"
     assert "corrected" in evaluated["reasons"][0]
+
+
+async def _with_session(client, action):
+    async with client.session_maker() as session:
+        return await action(session)
+
+
+def _queued(client: TestClient, contact_id: str, *, status: str, origin: str) -> str:
+    from datetime import datetime, timezone
+
+    from src.models import OutboundMessage
+
+    async def add(session):
+        row = OutboundMessage(
+            contact_id=contact_id, handle="q@s.whatsapp.net", body="hey", origin=origin,
+            status=status, claimed_at=datetime.now(timezone.utc) if status == "claimed" else None,
+        )
+        session.add(row)
+        await session.commit()
+        return row.id
+
+    return asyncio.run(_with_session(client, add))
+
+
+def _status(client: TestClient, message_id: str) -> str:
+    from src.models import OutboundMessage
+
+    async def read(session):
+        return (await session.get(OutboundMessage, message_id)).status
+
+    return asyncio.run(_with_session(client, read))
+
+
+def test_an_autonomous_reply_needs_the_policy_to_still_say_send(client: TestClient, monkeypatch) -> None:
+    """Lowering the mode after a reply was decided must stop it. Only an outright
+    block used to, so "ask me first" let it through."""
+    from src.whatsapp import sending
+
+    contact_id = _ready_contact(client)
+    client.patch("/whatsapp/autonomy", json={"mode": "supervised"})
+    monkeypatch.setattr(sending, "SessionMaker", client.session_maker)
+    payload = {"contact_id": contact_id, "body": "hey, all good", "incoming": "hey"}
+
+    try:
+        asyncio.run(sending.execute_whatsapp_send({**payload, "origin": "autonomous"}))
+        raise AssertionError("supervised mode must stop an autonomous reply")
+    except sending.SendBlocked as exc:
+        assert "supervised" in str(exc)
+
+    # The same words, approved by a person, still go.
+    asyncio.run(sending.execute_whatsapp_send({**payload, "origin": "approved"}))
+    assert len(client.get("/whatsapp/outbound").json()) == 1
+
+
+def test_emergency_stop_also_cancels_what_a_sender_has_claimed(client: TestClient) -> None:
+    from src.whatsapp import sending
+
+    message_id = _queued(client, _ready_contact(client), status="claimed", origin="autonomous")
+    client.post("/whatsapp/emergency-stop")
+    assert _status(client, message_id) == "cancelled"
+
+    # A sender handing it back undelivered must not put it in the queue again.
+    asyncio.run(_with_session(client, lambda s: sending.release_claim(s, message_id, reason="shutdown")))
+    assert _status(client, message_id) == "cancelled"
+
+
+def test_stopping_autonomy_cancels_autonomous_messages_only(client: TestClient) -> None:
+    contact_id = _ready_contact(client)
+    automatic = _queued(client, contact_id, status="pending", origin="autonomous")
+    approved = _queued(client, contact_id, status="pending", origin="approved")
+    client.patch("/whatsapp/autonomy", json={"autonomy_stopped": True})
+    assert (_status(client, automatic), _status(client, approved)) == ("cancelled", "pending")

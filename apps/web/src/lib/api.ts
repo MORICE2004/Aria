@@ -26,14 +26,19 @@ export function authHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+/** Token missing or expired. Not from the login page itself: that would reload it for ever. */
+function goLogIn() {
+  if (typeof window !== "undefined" && window.location.pathname !== "/login") {
+    window.location.href = "/login";
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_URL}${path}`, {
     ...init,
     headers: { "Content-Type": "application/json", ...authHeaders(), ...init?.headers },
   });
-  if (res.status === 401 && typeof window !== "undefined") {
-    window.location.href = "/login"; // token missing/expired — go log in
-  }
+  if (res.status === 401) goLogIn();
   if (!res.ok) {
     // Surface the API's explanation when it has one (e.g. "SMTP not configured").
     const detail = await res.json().then((b) => b.detail).catch(() => null);
@@ -436,7 +441,68 @@ export type VoiceReadiness = {
   ready_for_autonomy: boolean;
 };
 
+export type ComputerStep = { action: string } & Record<string, unknown>;
+export type ComputerTask = {
+  id: string;
+  objective: string;
+  state:
+    | "ready"
+    | "executing"
+    | "verifying"
+    | "paused"
+    | "awaiting_approval"
+    | "awaiting_information"
+    | "completed"
+    | "failed"
+    | "cancelled";
+  state_reason: string;
+  allowed_apps: string[];
+  step_limit: number;
+  history: { at: string; step: Partial<ComputerStep>; outcome: string; detail: string }[];
+  current_step: { step: ComputerStep; target?: string; reason?: string } | null;
+  result: string;
+  verification: string;
+  created_at: string;
+};
+export type ComputerDevice = {
+  id: string;
+  name: string;
+  online: boolean;
+  apps: string[];
+  status: { observing?: boolean; controlling?: boolean; voice?: boolean; listening?: boolean };
+  last_seen_at: string | null;
+};
+export type ComputerOverview = {
+  emergency_stop: boolean;
+  devices: ComputerDevice[];
+  tasks: ComputerTask[];
+};
+export type ComputerCommand = "pause" | "resume" | "cancel" | "approve" | "deny" | "answer";
+
 export const api = {
+  computer: () => request<ComputerOverview>("/computer"),
+  computerStart: (objective: string, apps: string[], request_key: string) =>
+    request<ComputerTask>("/computer/tasks", {
+      method: "POST",
+      body: JSON.stringify({ objective, apps, request_key }),
+    }),
+  computerControl: (id: string, command: ComputerCommand, answer = "") =>
+    request<ComputerTask>(`/computer/tasks/${id}/control`, {
+      method: "POST",
+      body: JSON.stringify({ command, answer }),
+    }),
+  computerPairingCode: () =>
+    request<{ code: string; expires_at: string }>("/computer/pairing-code", { method: "POST" }),
+  computerRemoveDevice: (id: string) =>
+    request<void>(`/computer/devices/${id}`, { method: "DELETE" }),
+  /** The authorised window as a picture, or null when there is none to show. */
+  computerPreview: async (id: string): Promise<Blob | null> => {
+    const res = await fetch(`${API_URL}/computer/devices/${id}/preview`, {
+      headers: authHeaders(),
+      cache: "no-store",
+    });
+    return res.status === 200 ? res.blob() : null;
+  },
   voiceReadiness: () => request<VoiceReadiness>("/style/readiness"),
   addStyleSamples: (
     text: string,
@@ -740,11 +806,8 @@ export const api = {
 
   getCostsSummary: () =>
     request<{
-      total_cost_usd?: number;
-      today_cost_usd?: number;
-      tokens_total?: number;
-      tokens_today?: number;
-      models?: Record<string, { calls: number; input_tokens: number; output_tokens: number; estimated_cost_usd: number }>;
+      totals: Record<"today" | "week" | "month" | "all_time", { calls: number; estimated_cost_usd: number }>;
+      by_model: { model: string; tier: string; calls: number; estimated_cost_usd: number }[];
     }>("/costs"),
 
   getTelegramStatus: () =>
@@ -878,6 +941,7 @@ export const api = {
     conversationId: string,
     content: string,
     onChunk: (text: string) => void,
+    spoken = false,
   ): Promise<void> {
     // This is the one call that cannot go through `request()` — it needs the
     // raw body to stream rather than a parsed one — so it has to repeat what
@@ -888,11 +952,9 @@ export const api = {
     const res = await fetch(`${API_URL}/conversations/${conversationId}/messages`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...authHeaders() },
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, spoken }),
     });
-    if (res.status === 401 && typeof window !== "undefined") {
-      window.location.href = "/login";
-    }
+    if (res.status === 401) goLogIn();
     if (!res.ok || !res.body) throw new Error(`API error ${res.status}`);
 
     const reader = res.body.getReader();

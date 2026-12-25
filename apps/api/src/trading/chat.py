@@ -88,11 +88,14 @@ async def _generate_conversational_reply(text: str, session: AsyncSession, now: 
         from src.llm.router import TaskClass
 
         router = get_router()
-        routed = router.resolve(TaskClass.CONVERSE)
+        routed = router.resolve(TaskClass.CONVERSE, session)
 
         # Build concise context of current trading state
         reg = registry_module.load()
         readings = {bot_id: assess(entry, now) for bot_id, entry in reg.bots.items()}
+        restartable = ", ".join(
+            b for b, e in reg.bots.items() if e.recovery is not None and e.recovery.enabled
+        ) or "none"
         fleet_status = ", ".join(f"{b}: {r.status.value}" for b, r in readings.items())
 
         system_prompt = (
@@ -101,8 +104,8 @@ async def _generate_conversational_reply(text: str, session: AsyncSession, now: 
             "Be concise, direct, professional yet warm, and helpful. "
             "Match his language: if he speaks Swahili or Sheng, reply naturally in Swahili/Sheng. If English, reply in English. "
             f"Current paper fleet state: {fleet_status}. All 3 paper bots target $300.00 combined ($100 each). "
-            "Evaluation window ends 2026-11-27 21:00 UTC. "
-            "Standing keep-alive policy: ARIA is live and can restart dead bots (max 3/hr/bot). Never touch MT5, configs, or Binance."
+            f"Bots ARIA may restart when dead (max 3/hr each): {restartable}. She cannot restart any other bot; say so if asked. "
+            "Never claim to have started, stopped or changed a bot in this chat. Never touch MT5, configs, or Binance."
         )
 
         parts = [

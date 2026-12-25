@@ -763,3 +763,9 @@ re-run to re-pair.
 
 **Known risk:** automating WhatsApp violates its Terms of Service. Read-only
 is lower risk than sending, but not zero. Use the demo number.
+
+## Voice and ARIA's own window (2026-12-24)
+
+See [docs/ARIA_VOICE_AND_COMPANION.md](docs/ARIA_VOICE_AND_COMPANION.md). Proven with real models, real Claude and real
+Notepad on a throwaway ARIA, and through the real speakers. Not yet proven: his own voice through the real microphone.
+The Home page was rebuilt because its stop, pause and approve buttons and most of its numbers were not real.

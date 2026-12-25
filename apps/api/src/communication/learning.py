@@ -186,7 +186,10 @@ async def collect_own_writing(
     texts: list[str] = []
 
     if not audience_only:
-        query = select(WhatsAppMessage).where(WhatsAppMessage.direction == "out")
+        # Simulator messages are test data somebody typed, not his voice.
+        query = select(WhatsAppMessage).where(
+            WhatsAppMessage.direction == "out", WhatsAppMessage.simulated.is_(False)
+        )
         if contact is not None:
             query = query.where(WhatsAppMessage.contact_id == contact.id)
         elif relationship is not None:

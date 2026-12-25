@@ -11,7 +11,10 @@ Validates Morice's standing policy (§13 / Step 6):
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+import asyncio
+import subprocess
+import time
+
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
@@ -21,13 +24,10 @@ from src.db import Base
 from src.models import AuditEvent, Contact, OutboundMessage
 from src.trading.contract import Wallet, Outcomes
 from src.trading.ingest import Reading, Status
-from src.trading.recovery import (
-    attempt_auto_recovery,
-    can_restart,
-    is_bot_latched,
-    is_bot_process_alive,
-    MAX_RESTARTS_PER_HOUR,
-)
+from src.trading import processes, recovery, registry
+from src.trading.processes import ProcessState
+from src.trading.recovery import attempt_auto_recovery, can_restart, is_bot_latched
+from src.trading.registry import BotEntry, RecoveryPlan
 
 NOW = datetime(2026, 11, 23, 10, 0, tzinfo=timezone.utc)
 
@@ -97,27 +97,56 @@ def _make_reading(bot_id: str, status: Status, detail: str = "", latches: list[s
     )
 
 
-def test_is_bot_latched_detects_latch_yes():
-    r = _make_reading("gold_bot", Status.STOPPED, "Cycle finished: latch yes")
-    latched, reason = is_bot_latched(r)
-    assert latched is True
-    assert "latch yes" in reason.lower()
+@pytest.fixture(autouse=True)
+def _no_real_processes(monkeypatch):
+    """No test may query this PC's processes or start one."""
+    processes.reset()
+    launched: list[tuple[str, ...]] = []
+    monkeypatch.setattr(recovery, "_launch", lambda plan: launched.append(plan.command))
+    monkeypatch.setattr(processes, "_scan", lambda: ["powershell -command query"])
+    yield launched
+    processes.reset()
 
 
-def test_is_bot_latched_detects_integrity_stop():
-    r = _make_reading("gold_bot", Status.STOPPED, "Process halted: integrity stop exit code 13")
-    latched, reason = is_bot_latched(r)
-    assert latched is True
-    assert "integrity stop" in reason.lower()
+def _entry(tmp_path, bot_id="gold_bot", *, plan=True, enabled=True, lock=None) -> BotEntry:
+    run = tmp_path / "runs" / "RUN-NEW"
+    (run / "exports").mkdir(parents=True, exist_ok=True)
+    start = tmp_path / "Start Bot.cmd"
+    start.write_text("@echo off")
+    return BotEntry(
+        bot_id=bot_id, adapter="goldbot_v1", experiment_id="RUN-NEW",
+        status_path=run / "exports" / "status.json",
+        recovery=RecoveryPlan(
+            command=(str(start),), process_patterns=("Run-Bot.ps1 -Bot GoldBot",),
+            enabled=enabled, lock_path=lock,
+        ) if plan else None,
+    )
 
 
-def test_is_bot_latched_detects_emergency_stop_file(tmp_path):
-    r = _make_reading("gold_bot", Status.STOPPED, "Heartbeat missing")
-    with patch("src.trading.recovery.Path.exists") as mock_exists:
-        mock_exists.return_value = True
-        latched, reason = is_bot_latched(r)
-        assert latched is True
-        assert "EMERGENCY_STOP" in reason
+def test_is_bot_latched_detects_latch_yes(tmp_path):
+    latched, reason = is_bot_latched(
+        _make_reading("gold_bot", Status.STOPPED, "Cycle finished: latch yes"), _entry(tmp_path))
+    assert latched and "latch yes" in reason.lower()
+
+
+def test_is_bot_latched_detects_integrity_stop(tmp_path):
+    latched, reason = is_bot_latched(
+        _make_reading("gold_bot", Status.STOPPED, "Process halted: integrity stop exit code 13"), _entry(tmp_path))
+    assert latched and "integrity stop" in reason.lower()
+
+
+def test_emergency_stop_is_found_in_the_run_being_watched(tmp_path):
+    """The old path named a November experiment, so the current run's stop
+    file was never seen."""
+    entry = _entry(tmp_path)
+    reading = _make_reading("gold_bot", Status.STOPPED, "Heartbeat missing")
+    assert is_bot_latched(reading, entry) == (False, "")
+
+    stop = tmp_path / "runs" / "RUN-NEW" / "supervisor" / "EMERGENCY_STOP"
+    stop.parent.mkdir()
+    stop.write_text("{}")
+    latched, reason = is_bot_latched(reading, entry)
+    assert latched and "EMERGENCY_STOP" in reason
 
 
 @pytest.mark.asyncio
@@ -181,38 +210,140 @@ async def test_can_restart_counts_durably_from_audit_events():
         await engine.dispose()
 
 
+async def _attempt(entry, reading=None, now=NOW, session=None):
+    engine = None
+    if session is None:
+        engine, session = await _setup_session()
+    try:
+        result = await attempt_auto_recovery(
+            session, reading or _make_reading(entry.bot_id, Status.STALE, "Heartbeat missing"), entry, now)
+        sent = (await session.execute(select(OutboundMessage))).scalars().all()
+        audits = (await session.execute(
+            select(AuditEvent).where(AuditEvent.event.like("auto_recovery%")))).scalars().all()
+        return result, [m.body for m in sent], [a.event for a in audits]
+    finally:
+        if engine is not None:
+            await session.close()
+            await engine.dispose()
+
+
 @pytest.mark.asyncio
-async def test_attempt_auto_recovery_refuses_when_lock_file_exists():
+async def test_a_dead_bot_is_started_with_its_registered_command(tmp_path, _no_real_processes):
+    entry = _entry(tmp_path)
+    (restarted, _), sent, audits = await _attempt(entry)
+    assert restarted
+    assert _no_real_processes == [entry.recovery.command]
+    assert audits == ["auto_recovery_restart"]
+    assert "AUTO-RECOVERY" in sent[0]
+
+
+@pytest.mark.parametrize("kwargs, expected", [
+    ({"plan": False}, "No recovery command"),
+    ({"enabled": False}, "switched off"),
+])
+@pytest.mark.asyncio
+async def test_a_bot_without_an_enabled_command_is_never_started(
+    tmp_path, _no_real_processes, monkeypatch, kwargs, expected
+):
+    def no_scan():
+        raise AssertionError("no process query is needed for a bot ARIA may not start")
+
+    monkeypatch.setattr(processes, "_scan", no_scan)
+    (restarted, reason), _, audits = await _attempt(_entry(tmp_path, **kwargs))
+    assert not restarted and expected in reason
+    assert _no_real_processes == [] and audits == []
+
+
+@pytest.mark.asyncio
+async def test_a_running_bot_is_not_started_again(tmp_path, _no_real_processes, monkeypatch):
+    # The owner's window, exactly as Windows reports it: quotes and all.
+    line = processes._normalise('"pwsh.exe" -NoExit -File "C:\\Bots\\Run-Bot.ps1" -Bot GoldBot')
+    monkeypatch.setattr(processes, "_scan", lambda: [line])
+    (restarted, reason), _, _ = await _attempt(_entry(tmp_path))
+    assert not restarted and "still executing" in reason
+    assert _no_real_processes == []
+
+
+@pytest.mark.asyncio
+async def test_not_knowing_is_not_the_same_as_dead(tmp_path, _no_real_processes, monkeypatch):
+    monkeypatch.setattr(processes, "_scan", lambda: None)
+    (restarted, reason), sent, _ = await _attempt(_entry(tmp_path))
+    assert not restarted and "Could not tell" in reason
+    assert _no_real_processes == [] and "CANNOT CHECK" in sent[0]
+
+
+@pytest.mark.asyncio
+async def test_a_lock_file_blocks_the_restart_and_is_left_alone(tmp_path, _no_real_processes):
+    lock = tmp_path / "gold_copier.lock"
+    lock.write_text("123")
+    (restarted, reason), sent, _ = await _attempt(_entry(tmp_path, "gold_copier", lock=lock))
+    assert not restarted and "Lock file exists" in reason
+    assert lock.exists() and _no_real_processes == []
+    assert "RECOVERY BLOCKED" in sent[0]
+
+
+@pytest.mark.asyncio
+async def test_a_started_bot_gets_time_before_the_next_attempt(tmp_path, _no_real_processes):
+    """Three restarts 13 seconds apart is what happened without this."""
+    entry = _entry(tmp_path)
     engine, session = await _setup_session()
     try:
-        reading = _make_reading("gold_copier", Status.STOPPED, "Process dead")
-
-        with patch("src.trading.recovery.is_bot_process_alive", return_value=False), \
-             patch("src.trading.recovery.Path.exists", return_value=True):
-            
-            restarted, reason = await attempt_auto_recovery(session, reading, NOW)
-            assert restarted is False
-            assert "Lock file exists" in reason
-
-            # Verify an alert was sent to WhatsApp
-            outbound = (await session.execute(select(OutboundMessage))).scalars().all()
-            assert len(outbound) == 1
-            assert "RECOVERY BLOCKED" in outbound[0].body
-            assert "lock file exists" in outbound[0].body
+        assert (await _attempt(entry, session=session))[0][0]
+        (again, reason), _, _ = await _attempt(entry, now=NOW + timedelta(seconds=13), session=session)
+        assert not again and "recently" in reason
+        assert (await _attempt(entry, now=NOW + timedelta(minutes=11), session=session))[0][0]
+        assert len(_no_real_processes) == 2
     finally:
         await session.close()
         await engine.dispose()
 
 
 @pytest.mark.asyncio
-async def test_attempt_auto_recovery_refuses_when_process_alive():
-    engine, session = await _setup_session()
-    try:
-        reading = _make_reading("gold_bot", Status.STALE, "Slow cycle")
-        with patch("src.trading.recovery.is_bot_process_alive", return_value=True):
-            restarted, reason = await attempt_auto_recovery(session, reading, NOW)
-            assert restarted is False
-            assert "still executing" in reason
-    finally:
-        await session.close()
-        await engine.dispose()
+async def test_a_slow_process_query_does_not_freeze_the_api(monkeypatch):
+    def slow():
+        time.sleep(0.5)
+        return ["something else"]
+
+    monkeypatch.setattr(processes, "_scan", slow)
+    ticks = 0
+
+    async def heartbeat():
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.02)
+            ticks += 1
+
+    beat = asyncio.create_task(heartbeat())
+    assert await processes.state_of(("Run-Bot.ps1",)) is ProcessState.DEAD
+    beat.cancel()
+    assert ticks >= 5, "the event loop was blocked while processes were listed"
+
+
+@pytest.mark.asyncio
+async def test_dead_is_never_concluded_from_an_old_list(monkeypatch):
+    lists = iter([["something else"], ["pwsh run-bot.ps1 -bot goldbot"]])
+    monkeypatch.setattr(processes, "_scan", lambda: next(lists))
+    assert await processes.state_of(("another-bot",)) is ProcessState.DEAD
+    # The window opened in between: the cached list must not decide this.
+    assert await processes.state_of(("Run-Bot.ps1 -Bot GoldBot",)) is ProcessState.ALIVE
+
+
+@pytest.mark.parametrize("stdout", ["", "null", "[]", '[{"ProcessId":1,"CommandLine":null}]'])
+def test_an_untrustworthy_process_list_is_unknown(monkeypatch, stdout):
+    monkeypatch.undo()
+    monkeypatch.setattr(processes.subprocess, "run",
+                        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=stdout, stderr=""))
+    assert processes._scan() is None
+
+
+def test_the_registry_drops_a_faulty_recovery_entry_but_keeps_the_bot(tmp_path):
+    row = {"bot_id": "gold_bot", "adapter": "goldbot_v1", "status_path": str(tmp_path / "s.json")}
+    good = {"command": [str(tmp_path / "Start.cmd")], "process_patterns": ["Run-Bot.ps1"]}
+    parsed = registry.parse({"bots": [{**row, "recovery": good}]})
+    assert parsed.bots["gold_bot"].recovery.enabled is False  # off unless switched on
+
+    for bad in ({}, {**good, "command": ["Start.cmd"]}, {**good, "process_patterns": ["py"]},
+                {**good, "enabled": "yes"}, {**good, "lock_path": "x.lock"}, "text"):
+        parsed = registry.parse({"bots": [{**row, "recovery": bad}]})
+        assert parsed.bots["gold_bot"].recovery is None
+        assert "recovery ignored" in parsed.problems[0]

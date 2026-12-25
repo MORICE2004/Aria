@@ -1,19 +1,9 @@
 "use client";
 
-import { usePathname } from "next/navigation";
 import { Sidebar } from "@/components/sidebar";
 import { SecurityBanner } from "@/components/security-banner";
 
 export function Shell({ children }: { children: React.ReactNode }) {
-  const pathname = usePathname();
-  const isRoot = pathname === "/";
-
-  if (isRoot) {
-    // Root route renders the full-bleed ARIA Tactical HUD (desktop & mobile)
-    return <>{children}</>;
-  }
-
-  // Subroutes preserve standard sidebar and header layout
   return (
     <div className="flex min-h-screen">
       <Sidebar />

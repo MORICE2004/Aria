@@ -15,6 +15,7 @@ $ErrorActionPreference = "Continue"
 $root = $PSScriptRoot
 $api  = Join-Path $root "apps\api"
 $web  = Join-Path $root "apps\web"
+. (Join-Path $root "scripts\startup-common.ps1")
 
 Write-Host ""
 Write-Host "  Starting ARIA..." -ForegroundColor Cyan
@@ -26,8 +27,9 @@ if ($useSqlite) {
 } else {
   Write-Host "  [1/4] Databases (Docker)..." -NoNewline
   Push-Location $root
-  docker compose up -d 2>&1 | Out-Null
-  if ($LASTEXITCODE -eq 0) { Write-Host " ok" -ForegroundColor Green }
+  $engine = Start-DockerEngine
+  if ($engine) { docker compose up -d --wait 2>&1 | Out-Null }
+  if ($engine -and $LASTEXITCODE -eq 0) { Write-Host " ok" -ForegroundColor Green }
   else { Write-Host " FAILED - is Docker Desktop running?" -ForegroundColor Red }
   Pop-Location
 }
@@ -42,8 +44,10 @@ Write-Host " starting" -ForegroundColor Green
 # --- 3. Dashboard --------------------------------------------------------
 Write-Host "  [3/4] Dashboard..." -NoNewline
 Start-Process powershell -WindowStyle Minimized -ArgumentList '-NoExit', '-Command', `
-  "cd '$web'; npm run dev -- -H 0.0.0.0 -p 3000"
+  "cd '$web'; $(Get-DashboardCommand $web)"
 Write-Host " starting" -ForegroundColor Green
+
+Start-Companion $root
 
 # --- 4. Find this PC's address on the home network -----------------------
 # Prefer real LAN ranges; skip Docker/WSL virtual adapters.

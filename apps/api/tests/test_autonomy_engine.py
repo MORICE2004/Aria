@@ -331,6 +331,25 @@ def test_limited_autonomy_asks_about_medium_risk_but_full_autonomy_handles_it() 
     assert full.decision is Decision.AUTO_SEND
 
 
+def test_no_mode_sends_unattended_without_a_password() -> None:
+    """Full autonomy used to skip this check, so anyone on the Wi-Fi could have
+    made ARIA send messages as MORICE."""
+    for mode in (Mode.LIMITED_AUTONOMY, Mode.FULL_AUTONOMY):
+        outcome = decide(_signals(effective_mode=mode, global_mode=mode, auth_enabled=False))
+        assert outcome.decision is Decision.ASK_USER
+        assert "password" in outcome.reasons[0]
+
+
+def test_an_old_message_is_drafted_not_answered() -> None:
+    from datetime import timedelta
+
+    fresh = decide(_signals(message_age=timedelta(minutes=5)))
+    late = decide(_signals(message_age=timedelta(hours=3)))
+    assert fresh.decision is Decision.AUTO_SEND
+    assert late.decision is Decision.SUGGEST
+    assert "3.0 h old" in late.reasons[0]
+
+
 def test_trust_ceiling_still_caps_the_global_mode() -> None:
     """The Phase 8 guarantee, preserved through the rewrite."""
     for trust in TrustLevel:

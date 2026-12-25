@@ -19,6 +19,7 @@ import {
   Home,
   MessageSquare,
   MessagesSquare,
+  MonitorCog,
   PenLine,
   Radio,
   Search,
@@ -36,6 +37,7 @@ const NAV_ITEMS: { label: string; href: string; icon: LucideIcon }[] = [
   { label: "Home", href: "/", icon: Home },
   { label: "Trading", href: "/trading", icon: TrendingUp },
   { label: "Chat", href: "/chat", icon: MessageSquare },
+  { label: "Computer", href: "/computer", icon: MonitorCog },
   { label: "Memory", href: "/memory", icon: Brain },
   { label: "Style", href: "/style", icon: PenLine },
   { label: "Approvals", href: "/approvals", icon: ShieldCheck },
@@ -56,7 +58,7 @@ export function Sidebar() {
   const pathname = usePathname();
 
   return (
-    <aside className="glass sticky top-0 flex h-screen w-16 shrink-0 flex-col p-3 md:w-60 md:p-4">
+    <aside className="glass sticky top-0 flex h-screen w-16 shrink-0 flex-col overflow-y-auto p-3 md:w-60 md:p-4">
       {/* Brand: reactor dot + wordmark */}
       <Link href="/" className="mb-8 flex items-center gap-3 px-1 md:px-2">
         <span className="relative flex h-3.5 w-3.5 shrink-0 items-center justify-center">
@@ -105,7 +107,7 @@ export function Sidebar() {
       </nav>
 
       <p className="mt-auto hidden px-2 text-[10px] text-zinc-600 md:block">
-        Drafts everything. Sends nothing without you.
+        Her window on your PC shows the key that stops her.
       </p>
     </aside>
   );

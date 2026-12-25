@@ -36,6 +36,7 @@ not one he can supervise, and supervision is the entire point.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import timedelta
 from enum import Enum
 
 from sqlalchemy import func, select
@@ -112,6 +113,11 @@ MAX_CORRECTION_RATE = 0.30
 # rather than an accident.
 MIN_RESPONSES_FOR_RATE = 4
 
+# A reply to "are you coming?" that arrives hours later is worse than none.
+# Messages wait in the queue through an outage, so after one ARIA drafts
+# instead of answering a conversation that has moved on.
+MAX_AUTO_REPLY_AGE = timedelta(minutes=30)
+
 
 def rank(mode: Mode) -> int:
     return _MODE_RANK.index(mode)
@@ -146,6 +152,8 @@ class Signals:
     allowed_topics: tuple[str, ...] = ()
     restricted_topics: tuple[str, ...] = ()
     incoming_text: str = ""
+    # How long ago the message was sent, when known.
+    message_age: timedelta | None = None
 
 
 @dataclass(frozen=True)
@@ -289,7 +297,7 @@ def decide(signals: Signals) -> Outcome:
             "autonomous sending is stopped — ARIA will prepare and ask",
         )
 
-    if not signals.auth_enabled and mode is not Mode.FULL_AUTONOMY:
+    if not signals.auth_enabled:
         # Autonomy plus no access control means anyone who can reach this API
         # can make ARIA send WhatsApp messages as MORICE — and ARIA listens on
         # the LAN so the phone can use her. Drafting without a login is a
@@ -331,6 +339,13 @@ def decide(signals: Signals) -> Outcome:
             Decision.SUGGEST,
             f"MORICE has corrected {signals.correction_rate:.0%} of ARIA's "
             f"replies to {signals.contact_name} — not yet reliable enough",
+        )
+
+    if signals.message_age is not None and signals.message_age > MAX_AUTO_REPLY_AGE:
+        return out(
+            Decision.SUGGEST,
+            f"the message is {signals.message_age.total_seconds() / 3600:.1f} h old, "
+            "too late to answer unattended",
         )
 
     if signals.risk.level is RiskLevel.MEDIUM:
@@ -444,6 +459,7 @@ async def evaluate(
     *,
     incoming: str,
     proposed_reply: str | None = None,
+    message_age: timedelta | None = None,
 ) -> Outcome:
     """Gather every signal and decide. The single entry point for permission.
 
@@ -497,6 +513,7 @@ async def evaluate(
         taken_over=contact.taken_over,
         auth_enabled=bool(get_settings().aria_password),
         incoming_text=incoming,
+        message_age=message_age,
     )
     return decide(signals)
 

@@ -217,6 +217,9 @@ async def set_autonomy(
         if body.emergency_stop:
             # Drop to observe immediately rather than merely masking the mode.
             state.mode = Mode.OBSERVE.value
+            from src.computer.service import halt_all
+
+            await halt_all(session, "emergency stop")
 
     if changes:
         state.updated_at = datetime.now(timezone.utc)
@@ -234,6 +237,10 @@ async def set_autonomy(
     # sails out of the queue, is not a kill switch.
     if state.emergency_stop or state.paused:
         await sending.claim_outbound(session)
+    elif state.autonomy_stopped:
+        await sending.cancel_in_flight(
+            session, "autonomous sending is stopped", autonomous_only=True
+        )
 
     return _autonomy_out(state)
 

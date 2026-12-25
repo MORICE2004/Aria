@@ -100,6 +100,32 @@ def test_profile_is_honest_when_nothing_learned(client: TestClient) -> None:
     assert "No style profile yet" in body["prompt_block"]
 
 
+def _he_wrote(client: TestClient, body: str) -> None:
+    """A message he really sent, as the bridge records it. The simulator cannot
+    stand in for this: what is typed there is test data, not his voice."""
+    import asyncio
+
+    from src.models import Contact, WhatsAppMessage
+
+    async def _go():
+        async with client.session_maker() as session:
+            contact = Contact(name="Friend", handle="real@s.whatsapp.net")
+            session.add(contact)
+            await session.flush()
+            session.add(WhatsAppMessage(contact_id=contact.id, direction="out", body=body))
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+def test_simulated_messages_never_train_his_voice(client: TestClient) -> None:
+    client.post(
+        "/whatsapp/simulate",
+        json={"handle": "x@s.whatsapp.net", "name": "X", "body": "test words", "direction": "out"},
+    )
+    assert client.post("/style/refresh").json()["dimensions"] == {}
+
+
 def test_learns_only_from_messages_morice_wrote(client: TestClient) -> None:
     """Inbound messages are other people's voices and must not shape his."""
     # An inbound message with a very distinctive style.
@@ -113,11 +139,7 @@ def test_learns_only_from_messages_morice_wrote(client: TestClient) -> None:
     assert refreshed["dimensions"] == {}, "inbound message must not train his style"
 
     # Now one he wrote himself.
-    client.post(
-        "/whatsapp/simulate",
-        json={"handle": "x@s.whatsapp.net", "name": "Other",
-              "body": "hey bro, sawa see you then", "direction": "out"},
-    )
+    _he_wrote(client, "hey bro, sawa see you then")
     refreshed = client.post("/style/refresh").json()
     assert refreshed["dimensions"] != {}
     assert refreshed["sample_size"] == 1
@@ -125,10 +147,7 @@ def test_learns_only_from_messages_morice_wrote(client: TestClient) -> None:
 
 def test_single_message_yields_low_confidence(client: TestClient) -> None:
     """The anti-overfit guarantee, end to end."""
-    client.post(
-        "/whatsapp/simulate",
-        json={"handle": "y@s.whatsapp.net", "name": "Y", "body": "yo", "direction": "out"},
-    )
+    _he_wrote(client, "yo")
     client.post("/style/refresh")
     patterns = client.get("/style").json()["patterns"]
     assert patterns, "should have learned something"
@@ -238,15 +257,7 @@ def test_all_of_morices_own_writing_counts_as_evidence(client: TestClient) -> No
     shorter" lessons and were not counted as writing at all - throwing away
     the most deliberate example of how he wanted a message to read.
     """
-    client.post(
-        "/whatsapp/simulate",
-        json={
-            "handle": "friend@s.whatsapp.net",
-            "name": "Friend",
-            "body": "hey bro sawa",
-            "direction": "out",
-        },
-    )
+    _he_wrote(client, "hey bro sawa")
     client.post(
         "/style/feedback",
         json={"kind": "edited", "draft": "Good afternoon.", "final": "yo, sawa"},

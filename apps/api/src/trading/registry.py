@@ -10,9 +10,10 @@ dashboard: two bots pointed at one file would show the same wallet twice and a
 combined total built from it. Every problem is reported, and a bot with a
 problem is left out rather than half-loaded.
 
-This file describes observation only. Supervisor commands - start, stop,
-pause - are listed for display but nothing in ARIA executes them yet; that is
-the typed-operations stage, and it will go through the Action Gateway.
+A bot may also carry a `recovery` entry: the one command that starts it, and
+how to recognise its process. `src.trading.recovery` runs that command only
+when `enabled` is true and the bot is confirmed dead. A faulty `recovery` entry
+is dropped and reported; the bot is still observed.
 """
 
 from __future__ import annotations
@@ -38,6 +39,17 @@ MAX_STALE_AFTER_S = 3600
 
 
 @dataclass(frozen=True)
+class RecoveryPlan:
+    command: tuple[str, ...]
+    # Text found in the command line of any process that means "this bot, or
+    # the window that looks after it, is running".
+    process_patterns: tuple[str, ...]
+    enabled: bool = False
+    cwd: Path | None = None
+    lock_path: Path | None = None
+
+
+@dataclass(frozen=True)
 class BotEntry:
     bot_id: str
     adapter: str
@@ -46,6 +58,7 @@ class BotEntry:
     repository: str = ""
     stale_after_s: int = DEFAULT_STALE_AFTER_S
     notes: str = ""
+    recovery: RecoveryPlan | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +81,34 @@ def load(path: Path | None = None) -> Registry:
     except (OSError, ValueError) as exc:
         return Registry(bots={}, source=path, problems=(f"registry unreadable: {exc}",))
     return parse(data, source=path)
+
+
+def _text_list(value: object) -> tuple[str, ...] | None:
+    if isinstance(value, list) and value and all(isinstance(v, str) and v.strip() for v in value):
+        return tuple(value)
+    return None
+
+
+def _recovery(raw: object) -> RecoveryPlan:
+    """A validated recovery entry. Raises ValueError saying what is wrong."""
+    if not isinstance(raw, dict):
+        raise ValueError("must be an object")
+    command = _text_list(raw.get("command"))
+    if command is None or not Path(command[0]).is_absolute():
+        raise ValueError("'command' must be a list of text starting with an absolute path")
+    patterns = _text_list(raw.get("process_patterns"))
+    if patterns is None or any(len(p.strip()) < 6 for p in patterns):
+        raise ValueError("'process_patterns' must list text of at least 6 characters")
+    enabled = raw.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ValueError("'enabled' must be true or false")
+    paths: dict[str, Path | None] = {}
+    for key in ("cwd", "lock_path"):
+        value = raw.get(key)
+        if value is not None and (not isinstance(value, str) or not Path(value).is_absolute()):
+            raise ValueError(f"'{key}' must be an absolute path")
+        paths[key] = Path(value) if value else None
+    return RecoveryPlan(command=command, process_patterns=patterns, enabled=enabled, **paths)
 
 
 def parse(data: object, *, source: Path | None = None) -> Registry:
@@ -112,6 +153,13 @@ def parse(data: object, *, source: Path | None = None) -> Registry:
             )
             continue
 
+        recovery = None
+        if row.get("recovery") is not None:
+            try:
+                recovery = _recovery(row["recovery"])
+            except ValueError as exc:
+                problems.append(f"{bot_id}: recovery ignored, {exc}")
+
         bots[bot_id] = BotEntry(
             bot_id=bot_id,
             adapter=adapter,
@@ -120,6 +168,7 @@ def parse(data: object, *, source: Path | None = None) -> Registry:
             repository=str(row.get("repository") or ""),
             stale_after_s=stale,
             notes=str(row.get("notes") or ""),
+            recovery=recovery,
         )
 
     for problem in problems:

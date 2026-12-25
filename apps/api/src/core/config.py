@@ -9,6 +9,7 @@ is a single source of truth and no secret is ever hard-coded.
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # The .env file lives at the repo root (two levels above apps/api).
@@ -51,6 +52,10 @@ class Settings(BaseSettings):
     # conversation to the cloud provider instead. This is the single most
     # user-visible routing choice, so it gets its own switch.
     converse_local: bool = True
+    # Cloud spending limits in estimated USD, per UTC day and month. 0 means no
+    # limit. Once one is reached, work runs on the free local model instead.
+    cloud_daily_budget_usd: float = Field(default=0.0, ge=0)
+    cloud_monthly_budget_usd: float = Field(default=0.0, ge=0)
 
     # --- Auth (Phase 4) ---
     # If aria_password is empty, auth is DISABLED (local dev mode).

@@ -100,6 +100,31 @@ async def record(
         logger.warning("Failed to record model usage: %s", exc)
 
 
+async def budget(session: AsyncSession) -> dict:
+    """What has been spent on cloud models against each limit he set."""
+    from src.core.config import get_settings
+
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    out: dict = {"reached": None}
+    for name, since, limit in (
+        ("day", today, settings.cloud_daily_budget_usd),
+        ("month", today.replace(day=1), settings.cloud_monthly_budget_usd),
+    ):
+        spent = (
+            await session.execute(
+                select(func.coalesce(func.sum(ModelUsage.estimated_cost_usd), 0.0)).where(
+                    ModelUsage.created_at >= since
+                )
+            )
+        ).scalar_one()
+        out[name] = {"spent_usd": round(float(spent), 4), "limit_usd": limit or None}
+        if limit and spent >= limit and out["reached"] is None:
+            out["reached"] = name
+    return out
+
+
 async def summary(session: AsyncSession) -> dict:
     """Usage rolled up by period and by model, for the Costs page."""
     now = datetime.now(timezone.utc)
@@ -159,6 +184,7 @@ async def summary(session: AsyncSession) -> dict:
     return {
         "totals": totals,
         "by_model": by_model,
+        "budget": await budget(session),
         "local_share_pct": round(local_calls / total_calls * 100),
         "note": (
             "Token counts are reported by the provider and are exact. Costs "

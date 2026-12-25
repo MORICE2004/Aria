@@ -39,7 +39,7 @@ export default function RootLayout({
           rel="stylesheet"
         />
       </head>
-      <body className="min-h-screen font-sans antialiased selection:bg-cyan-400/30 selection:text-cyan-100">
+      <body className="min-h-screen bg-background text-on-surface scheme-dark font-sans antialiased selection:bg-cyan-400/30 selection:text-cyan-100">
         <Shell>{children}</Shell>
         <NotificationBell />
       </body>

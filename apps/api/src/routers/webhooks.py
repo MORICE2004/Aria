@@ -15,10 +15,12 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import get_settings
-from src.db import get_session
+from src.core.halt import is_halted
+from src.db import SessionMaker, get_session
 from src.memory import get_memory_service
 
 logger = logging.getLogger(__name__)
@@ -27,6 +29,17 @@ router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
 
 async def _post_webhook(url: str, secret: str, payload: dict[str, Any]) -> None:
+    # n8n workflows can act on the outside world, so a stopped ARIA must not
+    # trigger them. If the state cannot be read, nothing is sent.
+    try:
+        async with SessionMaker() as session:
+            if await is_halted(session):
+                logger.info("Webhook not sent: emergency stop is active")
+                return
+    except SQLAlchemyError as exc:
+        logger.warning("Webhook not sent: could not read the stop state (%s)", type(exc).__name__)
+        return
+
     headers = {"Content-Type": "application/json"}
     if secret:
         headers["X-ARIA-Webhook-Secret"] = secret

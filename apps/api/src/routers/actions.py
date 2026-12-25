@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.agents import get_agent, list_agents
+from src.core.halt import is_halted
 from src.db import get_session
 from src.gateway import gateway
 from src.gateway.service import GatewayError
@@ -76,6 +77,9 @@ async def get_audit_trail(
 async def approve_action(
     request_id: str, session: AsyncSession = Depends(get_session)
 ) -> ActionRequest:
+    if await is_halted(session):
+        # Refused here so the request stays pending; approving would use it up.
+        raise HTTPException(409, "Emergency stop is active. Clear it, then approve.")
     try:
         return await gateway.approve(session, request_id)
     except GatewayError as exc:

@@ -234,8 +234,13 @@ async def handle(
     *,
     memory: "MemoryService | None" = None,
     model_router=None,
+    spoken: bool = False,
 ) -> Handled | None:
     """Answer `text` directly, or return None to let the conversation continue.
+
+    `spoken`: he will hear the answer. Control commands and reminders still work
+    without a model, with a short reply. Reports are left to the assistant,
+    which reads the same records and says the part worth hearing.
 
     `memory` and `model_router` are optional. A caller without them loses the
     commands that need them and nothing else: a handler missing a dependency
@@ -243,6 +248,9 @@ async def handle(
     the command in the first place.
     """
     message = text.strip()
+
+    if spoken:
+        return await _handle_spoken(session, message)
 
     # Subject-carrying commands go first, and skip the length rule below,
     # because the thing they carry is allowed to be long.
@@ -272,6 +280,20 @@ async def handle(
         return Handled(_resume_instructions(), "resume_refused")
     return None
 
+
+async def _handle_spoken(session: AsyncSession, message: str) -> Handled | None:
+    if len(message) > MAX_BARE_COMMAND_LEN:
+        return None
+    if STOP.match(message):
+        await _stop(session)
+        return Handled(
+            "Stopped. Nothing can be sent and I am off your PC. Only you can clear it, on the dashboard.", "stop")
+    if PAUSE.match(message):
+        await _pause(session)
+        return Handled("Paused. I will not send anything until you resume me on the dashboard.", "pause")
+    if RESUME.match(message):
+        return Handled("Turning me back on has to be done by hand, on the WhatsApp page.", "resume_refused")
+    return await _handle_subject_command(session, message, None, None)      # reminders only
 
 
 def _bots_status(language: str) -> str:

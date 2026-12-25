@@ -23,6 +23,7 @@ from src.routers import (
     browser,
     chat,
     communication,
+    computer,
     connect,
     costs,
     documents,
@@ -84,8 +85,8 @@ async def lifespan(app: FastAPI):
         started.append(stop_email_worker)
 
     if settings.trading_poller_enabled:
-        # Observation only: reads the three bots' status files. It cannot
-        # start, stop or signal a bot.
+        # Reads the three bots' status files. It may start a dead bot, but only
+        # one with an enabled recovery command in the local registry.
         from src.db import SessionMaker
         from src.trading.store import start_poller, stop_poller
 
@@ -134,6 +135,8 @@ async def rate_limit_middleware(request, call_next):
         path.startswith("/auth/login")
         or path in ("/health", "/docs", "/openapi.json")
         or path.startswith("/events")
+        # A heartbeat every second, and what delivers an emergency stop.
+        or path == "/computer/device/beat"
         or path.startswith("/telegram/webhook")
         or path.startswith("/instagram/webhook")
     ):
@@ -230,6 +233,8 @@ def create_app() -> FastAPI:
     # Public: exposes only a private-LAN address, so the phone can find ARIA
     # before the user has logged in.
     app.include_router(connect.router)
+    # Its own credential: a paired device's token, checked on every route.
+    app.include_router(computer.device_router)
     # Protected: everything with personal data requires a valid token
     # (require_auth is a no-op while ARIA_PASSWORD is unset — dev mode).
     protected = [Depends(require_auth)]
@@ -238,6 +243,7 @@ def create_app() -> FastAPI:
     # who could reach port 8000 could read it. The dashboard now reads it with
     # an authenticated fetch stream, because EventSource cannot send a header.
     app.include_router(events.router, dependencies=protected)
+    app.include_router(computer.router, dependencies=protected)
     app.include_router(chat.router, dependencies=protected)
     app.include_router(memory.router, dependencies=protected)
     app.include_router(actions.router, dependencies=protected)

@@ -15,6 +15,7 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.core.clock import as_utc, now
 from src.models import InboundMessage
 from src.whatsapp import observer
 from src.whatsapp.observer import Observation
@@ -38,6 +39,7 @@ async def process_inbound(
         body=row.body,
         direction=row.direction,
         simulated=row.simulated,
+        message_age=now() - as_utc(row.sent_at or row.received_at),
     )
     outcome = _describe(observation)
     return observation, outcome

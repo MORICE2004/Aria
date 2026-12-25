@@ -51,9 +51,12 @@ export default function TradingDashboardPage() {
   }, []);
 
   useEffect(() => {
-    fetchData();
+    const first = setTimeout(fetchData, 0);
     const interval = setInterval(fetchData, 5000);
-    return () => clearInterval(interval);
+    return () => {
+      clearTimeout(first);
+      clearInterval(interval);
+    };
   }, [fetchData]);
 
   async function handleSendReport() {
@@ -145,12 +148,6 @@ export default function TradingDashboardPage() {
                 Combined Target Fleet (USD 300.00 Base)
               </h2>
             </div>
-            <p className="text-xs text-zinc-400 mt-0.5">
-              Scored evaluation window ends:{" "}
-              <span className="font-mono text-zinc-300">
-                2026-11-27 21:00 UTC
-              </span>
-            </p>
           </div>
 
           <div className="flex items-center gap-2">

@@ -87,7 +87,12 @@ async def execute_whatsapp_send(payload: dict) -> str:
         outcome = await decision.evaluate(
             session, contact, incoming=payload.get("incoming", ""), proposed_reply=body
         )
-        if outcome.decision is decision.Decision.BLOCK:
+        # A person who approved a message may send it in any mode short of a
+        # block. An autonomous one has only the policy behind it, so the policy
+        # must STILL say "send" - not merely "do not block".
+        autonomous = payload.get("origin", "autonomous") == "autonomous"
+        withdrawn = autonomous and outcome.decision is not decision.Decision.AUTO_SEND
+        if withdrawn or outcome.decision is decision.Decision.BLOCK:
             await _mark_blocked(session, payload, outcome.explain())
             raise SendBlocked(f"send refused at execution time: {outcome.explain()}")
 
@@ -188,6 +193,39 @@ async def request_send(
 
 # --- Outbound queue, read by the sender process ---------------------------
 
+async def cancel_in_flight(
+    session: AsyncSession, reason: str, *, autonomous_only: bool = False
+) -> int:
+    """Cancel everything queued, including messages a sender has claimed.
+
+    A claimed message whose sender died is handed out again five minutes later.
+    Left out of the cancellation, it would go out after the stop was lifted. If
+    the sender did deliver it, `confirm_sent` still records that truthfully.
+    """
+    query = select(OutboundMessage).where(
+        OutboundMessage.status.in_(("pending", "claimed"))
+    )
+    if autonomous_only:
+        query = query.where(OutboundMessage.origin == "autonomous")
+
+    count = 0
+    for message in (await session.execute(query)).scalars():
+        message.status = "cancelled"
+        message.last_error = reason
+        count += 1
+    if count:
+        session.add(
+            AuditEvent(
+                action_request_id="whatsapp",
+                event="outbound_cancelled",
+                detail=f"{count} queued message(s) cancelled: {reason}",
+            )
+        )
+        logger.warning("Cancelled %d queued outbound message(s): %s", count, reason)
+    await session.commit()
+    return count
+
+
 async def claim_outbound(session: AsyncSession, limit: int = 10) -> list[dict]:
     """Hand pending messages to the sender, re-checking the stop controls.
 
@@ -202,26 +240,7 @@ async def claim_outbound(session: AsyncSession, limit: int = 10) -> list[dict]:
             if state.emergency_stop
             else "ARIA is paused"
         )
-        pending = (
-            await session.execute(
-                select(OutboundMessage).where(OutboundMessage.status == "pending")
-            )
-        ).scalars()
-        count = 0
-        for message in pending:
-            message.status = "cancelled"
-            message.last_error = blocked_reason
-            count += 1
-        if count:
-            session.add(
-                AuditEvent(
-                    action_request_id="whatsapp",
-                    event="outbound_cancelled",
-                    detail=f"{count} queued message(s) cancelled: {blocked_reason}",
-                )
-            )
-            logger.warning("Cancelled %d queued outbound message(s): %s", count, blocked_reason)
-        await session.commit()
+        await cancel_in_flight(session, blocked_reason)
         return []
 
     now = datetime.now(timezone.utc)
@@ -276,6 +295,9 @@ async def release_claim(
     message = await session.get(OutboundMessage, message_id)
     if message is None:
         return None
+    if message.status != "claimed":
+        # Cancelled while the sender held it. Putting it back would undo a stop.
+        return message
 
     message.status = "pending"
     message.claimed_at = None

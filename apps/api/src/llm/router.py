@@ -70,6 +70,10 @@ class Routed:
         return f"ran {where} on {self.model}"
 
 
+class BudgetReached(RuntimeError):
+    """A cloud spending limit is used up and nothing free can take over."""
+
+
 class _UsageRecordingProvider(LLMProvider):
     """Wraps a provider and records token usage once the stream finishes.
 
@@ -84,6 +88,7 @@ class _UsageRecordingProvider(LLMProvider):
         self._provider_name, self._model, self._tier = routed_info
 
     async def stream_chat(self, messages, system):
+        await self._respect_budget()
         async for chunk in self._inner.stream_chat(messages, system=system):
             yield chunk
         self.last_usage = self._inner.last_usage
@@ -98,6 +103,23 @@ class _UsageRecordingProvider(LLMProvider):
             task_class="",
             usage=self._inner.last_usage,
         )
+
+
+    async def _respect_budget(self) -> None:
+        """Move to the free local model once a cloud spending limit is reached."""
+        if self._tier != Tier.CLOUD.value:
+            return
+        from src.llm import costs
+
+        reached = (await costs.budget(self._session))["reached"]
+        if reached is None:
+            return
+        local = ModelRouter()._build(Tier.LOCAL_FAST)
+        if local is None:
+            raise BudgetReached(f"The cloud limit for this {reached} is used up and no local model is set")
+        logger.warning("Cloud limit for this %s reached: using %s", reached, local.model)
+        self._inner, self._model, self._tier = local.provider, local.model, local.tier.value
+        self._provider_name = "ollama"
 
 
 class ModelRouter:

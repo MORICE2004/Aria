@@ -955,3 +955,66 @@ class TradingIncident(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
+
+
+# ============================================================================
+# Computer use
+# ============================================================================
+
+
+class Device(Base):
+    """A PC whose desktop companion MORICE paired with ARIA.
+
+    Only a hash of the device's token is stored. The token lets the companion
+    collect steps and press stop; it cannot log in, approve or clear a stop.
+    """
+
+    __tablename__ = "devices"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    name: Mapped[str] = mapped_column(String(80))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    apps: Mapped[list] = mapped_column(JSON, default=list)  # what the PC itself allows
+    status: Mapped[dict] = mapped_column(JSON, default=dict)
+    revoked: Mapped[bool] = mapped_column(default=False)
+    paired_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PairingCode(Base):
+    """A short-lived, single-use code shown in the dashboard to pair a device."""
+
+    __tablename__ = "pairing_codes"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    code_hash: Mapped[str] = mapped_column(String(64), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used: Mapped[bool] = mapped_column(default=False)
+
+
+class ComputerTask(Base):
+    """One instruction carried out on a PC, with everything that happened.
+
+    States: ready -> executing -> completed | failed | cancelled, by way of
+    paused, awaiting_approval, awaiting_information and verifying.
+    """
+
+    __tablename__ = "computer_tasks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    # The same request sent twice is one task.
+    request_key: Mapped[str] = mapped_column(String(80), unique=True)
+    objective: Mapped[str] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(String(24), default="ready", index=True)
+    state_reason: Mapped[str] = mapped_column(String(400), default="")
+    allowed_apps: Mapped[list] = mapped_column(JSON, default=list)
+    device_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    step_limit: Mapped[int] = mapped_column(default=20)
+    history: Mapped[list] = mapped_column(JSON, default=list)
+    # The step the companion is running or MORICE is being asked about.
+    current_step: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    current_step_id: Mapped[str] = mapped_column(String(36), default="")
+    result: Mapped[str] = mapped_column(Text, default="")
+    verification: Mapped[str] = mapped_column(String(400), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

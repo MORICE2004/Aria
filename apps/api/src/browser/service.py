@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.core.halt import is_halted
 from src.gateway import gateway
 from src.gateway.service import register_executor
 from src.models import AuditEvent
@@ -119,6 +120,8 @@ class BrowserService:
 
         # Action Gateway Audit
         if session is not None:
+            if await is_halted(session):
+                return BrowserResult(success=False, url=url, error="Emergency stop is active")
             action_req = await gateway.submit(
                 session,
                 agent="browser",

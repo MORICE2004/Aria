@@ -20,7 +20,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -174,6 +174,7 @@ async def observe(
     body: str,
     direction: str = "in",
     simulated: bool = False,
+    message_age: timedelta | None = None,
 ) -> Observation:
     """Record a message, classify it, and decide what ARIA may do about it."""
     contact = await get_or_create_contact(session, handle=handle, name=name)
@@ -363,7 +364,9 @@ async def observe(
         logger.warning("Classifier returned unusable output for message %s", message.id)
 
     # THE GATE. One call, one answer, and everything downstream obeys it.
-    outcome = await decision.evaluate(session, contact, incoming=body)
+    outcome = await decision.evaluate(
+        session, contact, incoming=body, message_age=message_age
+    )
 
     if outcome.decision is decision.Decision.BLOCK:
         logger.info(
@@ -432,7 +435,7 @@ async def observe(
     # reply that commits MORICE to something; judging only the inbound message
     # would miss exactly that case.
     final_outcome = await decision.evaluate(
-        session, contact, incoming=body, proposed_reply=draft
+        session, contact, incoming=body, proposed_reply=draft, message_age=message_age
     )
 
     autonomous_response_id = None
