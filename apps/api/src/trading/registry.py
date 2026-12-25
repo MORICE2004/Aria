@@ -44,6 +44,10 @@ class RecoveryPlan:
     # Text found in the command line of any process that means "this bot, or
     # the window that looks after it, is running".
     process_patterns: tuple[str, ...]
+    # The bot's own processes, without the window around them. The start files
+    # leave their window open after a bot gives up, so the window alone says
+    # nothing about the bot.
+    bot_patterns: tuple[str, ...] = ()
     enabled: bool = False
     cwd: Path | None = None
     lock_path: Path | None = None
@@ -99,6 +103,11 @@ def _recovery(raw: object) -> RecoveryPlan:
     patterns = _text_list(raw.get("process_patterns"))
     if patterns is None or any(len(p.strip()) < 6 for p in patterns):
         raise ValueError("'process_patterns' must list text of at least 6 characters")
+    bot_patterns: tuple[str, ...] = ()
+    if raw.get("bot_patterns") is not None:
+        bot_patterns = _text_list(raw["bot_patterns"]) or ()
+        if not bot_patterns or any(len(p.strip()) < 6 for p in bot_patterns):
+            raise ValueError("'bot_patterns' must list text of at least 6 characters")
     enabled = raw.get("enabled", False)
     if not isinstance(enabled, bool):
         raise ValueError("'enabled' must be true or false")
@@ -108,7 +117,8 @@ def _recovery(raw: object) -> RecoveryPlan:
         if value is not None and (not isinstance(value, str) or not Path(value).is_absolute()):
             raise ValueError(f"'{key}' must be an absolute path")
         paths[key] = Path(value) if value else None
-    return RecoveryPlan(command=command, process_patterns=patterns, enabled=enabled, **paths)
+    return RecoveryPlan(command=command, process_patterns=patterns, bot_patterns=bot_patterns,
+                        enabled=enabled, **paths)
 
 
 def parse(data: object, *, source: Path | None = None) -> Registry:

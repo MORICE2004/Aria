@@ -1,7 +1,8 @@
-"""Trading supervisor endpoints - read-only.
+"""Trading supervisor endpoints.
 
-Everything here reports; nothing here acts. There is no endpoint that starts,
-stops, pauses or flattens a bot, and none that touches a broker or exchange.
+Everything here reports, except one switch: "keep stopped", which tells ARIA
+not to restart a bot. There is no endpoint that starts, stops, pauses or
+flattens a bot, and none that touches a broker or exchange.
 Those controls, when they come, go through the Action Gateway as typed
 actions with their own authorisation.
 
@@ -15,6 +16,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,6 +27,7 @@ from src.trading import registry as registry_module
 from src.trading.contract import BOT_IDS, _jsonable
 from src.trading.ingest import Reading, assess
 from src.trading.performance import combined, wallet_result
+from src.trading.recovery import is_kept_stopped, keep_stopped
 from src.trading.store import poller_status
 
 router = APIRouter(prefix="/trading", tags=["trading"])
@@ -67,12 +70,19 @@ def _bot_view(reading: Reading) -> dict:
 
 
 @router.get("/overview")
-async def overview():
+async def overview(session: AsyncSession = Depends(get_session)):
     """Every registered bot's status now, and the honest combined total."""
     now = datetime.now(timezone.utc)
     reg = registry_module.load()
     readings = {bot_id: assess(entry, now) for bot_id, entry in reg.bots.items()}
     total = combined(readings, BOT_IDS)
+    restarts = {
+        bot_id: {
+            "enabled": bool(entry.recovery and entry.recovery.enabled),
+            "kept_stopped": await is_kept_stopped(session, bot_id),
+        }
+        for bot_id, entry in reg.bots.items()
+    }
     return _jsonable({
         "as_of": now,
         "as_of_local": now.astimezone(local_zone()).strftime("%Y-%m-%d %H:%M EAT"),
@@ -84,7 +94,7 @@ async def overview():
             "unregistered": [b for b in BOT_IDS if b not in reg.bots],
         },
         "poller": poller_status(),
-        "bots": [_bot_view(readings[b]) for b in BOT_IDS if b in readings],
+        "bots": [{**_bot_view(readings[b]), "restart": restarts[b]} for b in BOT_IDS if b in readings],
         "combined": {
             **total.__dict__,
             "note": (
@@ -94,6 +104,19 @@ async def overview():
         },
         "execution": "PAPER / SIMULATED. ARIA observes; it cannot place, change or cancel any order.",
     })
+
+
+class KeepStoppedIn(BaseModel):
+    on: bool
+
+
+@router.post("/bots/{bot_id}/keep-stopped")
+async def set_keep_stopped(bot_id: str, body: KeepStoppedIn, session: AsyncSession = Depends(get_session)):
+    """Whether ARIA must leave this bot off. Does not touch the bot itself."""
+    if bot_id not in BOT_IDS:
+        raise HTTPException(404, f"unknown bot {bot_id!r}")
+    await keep_stopped(session, bot_id, body.on)
+    return {"bot_id": bot_id, "kept_stopped": body.on}
 
 
 @router.get("/bots/{bot_id}")

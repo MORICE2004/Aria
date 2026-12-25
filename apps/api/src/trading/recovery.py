@@ -7,8 +7,9 @@ would have started an obsolete copy. A bot with no enabled `recovery` entry is
 reported when it dies and never started.
 
 Rules, each enforced below:
-1. Only a bot confirmed dead: STALE or STOPPED, and no matching process.
-   "Could not tell" is not dead.
+1. Only a bot confirmed dead: STALE or STOPPED, and neither its own processes
+   nor its window are there. "Could not tell" is not dead. A window whose bot
+   has given up is reported, not restarted: the reason is written in it.
 2. Never a latched bot (drawdown halt, EMERGENCY_STOP, integrity stop, 'latch
    yes', exit code 13).
 3. At most 3 restarts per bot per hour, and none within 10 minutes of the last,
@@ -16,6 +17,11 @@ Rules, each enforced below:
 4. Only the command the owner registered for that bot.
 5. A lock file is never deleted. If one is present, ARIA alerts and stops.
 6. Every restart is audited before it runs, and reported to WhatsApp.
+7. Never while ARIA is paused or stopped, and that is asked again right before
+   the start, because listing processes can take a minute.
+8. Never a bot the owner said to keep stopped.
+9. Not in ARIA's first ten minutes. At sign-in the owner's own starter opens
+   the bots one by one, and ARIA must not race it.
 """
 
 from __future__ import annotations
@@ -23,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import subprocess
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -30,7 +37,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.clock import as_utc
-from src.core.halt import is_halted
+from src.core.halt import may_act_alone
 from src.models import AuditEvent
 from src.trading import processes
 from src.trading.ingest import Reading, Status
@@ -45,6 +52,8 @@ RESTART_WINDOW_SECONDS = 3600
 # A started bot needs time to open its feed and write a status file. Without
 # this wait, three restarts were fired 13 seconds apart on 24 November.
 RESTART_GRACE_SECONDS = 600
+STARTUP_GRACE_SECONDS = 600
+_started = time.monotonic()
 
 
 def emergency_stop_file(entry: BotEntry) -> Path | None:
@@ -56,6 +65,41 @@ def emergency_stop_file(entry: BotEntry) -> Path | None:
     if entry.bot_id != "gold_bot" or entry.status_path is None:
         return None
     return entry.status_path.parent.parent / "supervisor" / "EMERGENCY_STOP"
+
+
+def lock_file(entry: BotEntry) -> Path | None:
+    """The Copier's instance lock, in the data folder of the run being watched."""
+    if entry.recovery is not None and entry.recovery.lock_path is not None:
+        return entry.recovery.lock_path
+    if entry.bot_id != "gold_copier" or entry.status_path is None:
+        return None
+    return entry.status_path.parent.parent.parent / "gold_copier.lock"
+
+
+async def is_kept_stopped(session: AsyncSession, bot_id: str) -> bool:
+    """Whether the owner said to leave this bot off. The latest word counts."""
+    latest = (await session.execute(
+        select(AuditEvent.event).where(
+            AuditEvent.action_request_id == f"hold_{bot_id}",
+            AuditEvent.event.in_(("bot_kept_stopped", "bot_restart_allowed")),
+        ).order_by(AuditEvent.created_at.desc()).limit(1)
+    )).scalar()
+    return latest == "bot_kept_stopped"
+
+
+async def keep_stopped(session: AsyncSession, bot_id: str, on: bool) -> None:
+    session.add(AuditEvent(
+        action_request_id=f"hold_{bot_id}",
+        event="bot_kept_stopped" if on else "bot_restart_allowed",
+        detail=f"{bot_id}: " + ("ARIA must leave it stopped" if on else "ARIA may restart it if it dies"),
+    ))
+    await session.commit()
+
+
+def _death(reading: Reading, now: datetime) -> str:
+    """Names one death, so each is reported once however long it lasts."""
+    last = (reading.snapshot.source_time_utc if reading.snapshot else None) or reading.file_modified_at
+    return (last or now).strftime("%Y%m%d_%H%M%S" if last else "%Y%m%d_%H")
 
 
 def is_bot_latched(reading: Reading, entry: BotEntry) -> tuple[bool, str]:
@@ -144,8 +188,12 @@ async def attempt_auto_recovery(
     if not plan.enabled:
         return False, f"Automatic restart is switched off for {bot_id}"
 
-    if await is_halted(session):
-        return False, "Emergency stop is active"
+    if not await may_act_alone(session):
+        return False, "ARIA is stopped or paused"
+    if await is_kept_stopped(session, bot_id):
+        return False, f"You asked ARIA to keep {bot_id} stopped"
+    if time.monotonic() - _started < STARTUP_GRACE_SECONDS:
+        return False, "ARIA has only just started"
 
     latched, latch_reason = is_bot_latched(reading, entry)
     if latched:
@@ -155,9 +203,25 @@ async def attempt_auto_recovery(
     if last is not None and now - last < timedelta(seconds=RESTART_GRACE_SECONDS):
         return False, "Restarted recently; giving it time to report"
 
-    state = await processes.state_of(plan.process_patterns)
+    state = await processes.state_of(
+        plan.process_patterns + plan.bot_patterns, ignore_hidden_shells=bool(plan.bot_patterns))
     if state is ProcessState.ALIVE:
-        return False, "Bot process is still executing"
+        if not plan.bot_patterns or await processes.state_of(
+                plan.bot_patterns, ignore_hidden_shells=True) is not ProcessState.DEAD:
+            return False, "Bot process is still executing"
+        # The start files try again themselves for a few minutes.
+        if reading.source_age_s is not None and reading.source_age_s < RESTART_GRACE_SECONDS:
+            return False, "The bot has stopped; its window may be starting it again"
+        await queue_trading_notification(
+            session,
+            f"🛑 *[ARIA: {bot_id} HAS STOPPED]*\n\n"
+            f"• *Problem:* `{bot_id}` is not running, but its window is still open.\n"
+            f"• *Safety Action:* Not restarted. It gave up or was stopped, and its window says why.\n"
+            f"• *Owner Action:* Read the window. To start it again, close it and open its Start file.",
+            idempotency_key=f"window_only_{bot_id}_{_death(reading, now)}",
+            title=f"Stopped with its window open: {bot_id}",
+        )
+        return False, "The bot has stopped but its window is still open"
     if state is ProcessState.UNKNOWN:
         await queue_trading_notification(
             session,
@@ -183,22 +247,26 @@ async def attempt_auto_recovery(
         )
         return False, rate_reason
 
-    if plan.lock_path is not None and plan.lock_path.exists():
-        logger.warning("Refusing to restart %s because lock file exists at %s", bot_id, plan.lock_path)
+    lock = lock_file(entry)
+    if lock is not None and lock.exists():
+        logger.warning("Refusing to restart %s because lock file exists at %s", bot_id, lock)
         await queue_trading_notification(
             session,
             f"⚠️ *[ARIA RECOVERY BLOCKED: {bot_id}]*\n\n"
             f"• *Bot:* `{bot_id}` process is dead, but instance lock file exists at:\n"
-            f"  `{plan.lock_path}`\n"
+            f"  `{lock}`\n"
             f"• *Safety Action:* ARIA will NOT delete the lock or restart the bot, preventing duplicate instances.\n"
             f"• *Owner Action:* Inspect the bot, or let its own supervisor resolve the stale lock.",
-            idempotency_key=f"lock_blocked_{bot_id}_{now.strftime('%Y%m%d_%H')}",
+            idempotency_key=f"lock_blocked_{bot_id}_{_death(reading, now)}",
             title=f"Recovery Blocked (Lock Exists): {bot_id}",
         )
-        return False, f"Lock file exists at {plan.lock_path}"
+        return False, f"Lock file exists at {lock}"
 
     if not Path(plan.command[0]).exists():
         return False, f"Registered command is missing: {plan.command[0]}"
+
+    if not await may_act_alone(session) or await is_kept_stopped(session, bot_id):
+        return False, "Stopped while ARIA was checking"
 
     # Recorded BEFORE it runs. If ARIA dies in between, the limit counts one
     # restart too many instead of losing one.
@@ -230,6 +298,7 @@ async def attempt_auto_recovery(
         f"🔄 *[ARIA AUTO-RECOVERY]*\n\n"
         f"• *Bot:* `{bot_id}` was {reading.status.value} with no running process, so ARIA started it.\n"
         f"• *Started with:* `{launcher}`\n"
+        f"• *Closed it on purpose?* Close it again and press Keep stopped on the Trading page.\n"
         f"• *Policy:* Standing owner policy (§13). Attempt #{count + 1}/{MAX_RESTARTS_PER_HOUR} this hour.\n"
         f"• *Time:* {now.astimezone(timezone(timedelta(hours=3))).strftime('%Y-%m-%d %H:%M:%S EAT')}",
         idempotency_key=f"restart_{bot_id}_{int(now.timestamp())}",

@@ -23,6 +23,23 @@ import {
   type TradingOverview,
 } from "@/lib/api";
 
+// Unknown stays unknown: a made-up 100.00 once hid a real loss here.
+function usd(value: string | null | undefined, sign = false) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return "unknown";
+  const amount = Number(value);
+  return `${amount < 0 ? "-" : sign && amount > 0 ? "+" : ""}$${Math.abs(amount).toFixed(2)}`;
+}
+
+function percent(value: string | null | undefined, sign = false) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return "unknown";
+  return `${sign && Number(value) > 0 ? "+" : ""}${Number(value).toFixed(2)}%`;
+}
+
+function tone(value: string | null | undefined) {
+  if (value === null || value === undefined) return "text-zinc-400";
+  return Number(value) < 0 ? "text-rose-400" : "text-emerald-400";
+}
+
 export default function TradingDashboardPage() {
   const [overview, setOverview] = useState<TradingOverview | null>(null);
   const [incidents, setIncidents] = useState<TradingIncident[]>([]);
@@ -40,7 +57,7 @@ export default function TradingDashboardPage() {
         api.getTradingAudit(30),
       ]);
       setOverview(ov);
-      setIncidents(inc);
+      setIncidents(inc.filter((i) => i.status !== "RESOLVED"));
       setAuditEvents(aud);
       setError(null);
     } catch (e) {
@@ -58,6 +75,15 @@ export default function TradingDashboardPage() {
       clearInterval(interval);
     };
   }, [fetchData]);
+
+  async function handleKeepStopped(botId: string, on: boolean) {
+    try {
+      await api.keepBotStopped(botId, on);
+      await fetchData();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
 
   async function handleSendReport() {
     setDispatching(true);
@@ -86,14 +112,14 @@ export default function TradingDashboardPage() {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <div className="flex items-center gap-2">
-            <span className="flex h-2.5 w-2.5 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="font-mono text-xs uppercase tracking-wider text-emerald-400">
-              Live Supervisor Active
-            </span>
-            <span className="text-zinc-600">|</span>
             <span className="font-mono text-xs text-zinc-400">
-              Poller: {overview?.poller.alive ? "ONLINE" : "OFFLINE"} (every{" "}
-              {overview?.poller.interval_s ?? 5}s)
+              {!overview
+                ? "Checking the bots…"
+                : overview.poller.running
+                ? "ARIA is watching the bots"
+                : "ARIA is not watching the bots"}
+              {overview?.poller.last_run_at &&
+                `, last look ${new Date(overview.poller.last_run_at).toLocaleTimeString()}`}
             </span>
           </div>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-white sm:text-3xl">
@@ -174,43 +200,35 @@ export default function TradingDashboardPage() {
           <div className="rounded-lg border border-white/5 bg-black/20 p-4">
             <div className="text-xs font-medium text-zinc-400">Total Equity</div>
             <div className="mt-1 text-2xl font-bold font-mono text-white">
-              {comb?.complete && comb.equity_usd !== null
-                ? `$${comb.equity_usd.toFixed(2)}`
-                : comb?.partial_equity_usd !== null
-                ? `$${comb?.partial_equity_usd?.toFixed(2)} (partial)`
+              {comb?.complete
+                ? usd(comb.equity_usd)
+                : comb?.partial_equity_usd
+                ? `${usd(comb.partial_equity_usd)} (partial)`
                 : "unknown"}
             </div>
             <div className="mt-1 text-[11px] text-zinc-500">
-              Opening: ${comb?.opening_equity_usd?.toFixed(2) ?? "300.00"}
+              Opening: {usd(comb?.opening_equity_usd)}
             </div>
           </div>
 
           <div className="rounded-lg border border-white/5 bg-black/20 p-4">
             <div className="text-xs font-medium text-zinc-400">Net Return (USD)</div>
             <div
-              className={`mt-1 text-2xl font-bold font-mono ${
-                (comb?.return_usd ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
-              }`}
+              className={`mt-1 text-2xl font-bold font-mono ${tone(comb?.return_usd)}`}
             >
-              {comb?.return_usd !== null
-                ? `${(comb?.return_usd ?? 0) >= 0 ? "+" : ""}$${comb?.return_usd?.toFixed(2)}`
-                : "unknown"}
+              {usd(comb?.return_usd, true)}
             </div>
             <div className="mt-1 text-[11px] text-zinc-500">
-              Realized net across all 3
+              Open and closed trades, all 3
             </div>
           </div>
 
           <div className="rounded-lg border border-white/5 bg-black/20 p-4">
             <div className="text-xs font-medium text-zinc-400">Return (%)</div>
             <div
-              className={`mt-1 text-2xl font-bold font-mono ${
-                (comb?.return_pct ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
-              }`}
+              className={`mt-1 text-2xl font-bold font-mono ${tone(comb?.return_pct)}`}
             >
-              {comb?.return_pct !== null
-                ? `${(comb?.return_pct ?? 0) >= 0 ? "+" : ""}${comb?.return_pct?.toFixed(2)}%`
-                : "unknown"}
+              {percent(comb?.return_pct, true)}
             </div>
             <div className="mt-1 text-[11px] text-zinc-500">
               Relative to $300 opening
@@ -247,7 +265,7 @@ export default function TradingDashboardPage() {
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
           {overview?.bots.map((bot) => {
             const isLive = bot.status === "LIVE";
-            const snap = bot.wallet;
+            const snap = bot.official;
 
             return (
               <div
@@ -295,33 +313,27 @@ export default function TradingDashboardPage() {
                   <div className="rounded border border-white/5 bg-black/20 p-2.5">
                     <span className="text-zinc-500 block">Equity</span>
                     <span className="font-mono text-sm font-semibold text-white">
-                      ${snap?.equity_usd?.toFixed(2) ?? "100.00"}
+                      {usd(snap?.equity_usd)}
                     </span>
                   </div>
                   <div className="rounded border border-white/5 bg-black/20 p-2.5">
                     <span className="text-zinc-500 block">Realized P&L</span>
                     <span
-                      className={`font-mono text-sm font-semibold ${
-                        (snap?.realized_pnl_net_usd ?? 0) >= 0
-                          ? "text-emerald-400"
-                          : "text-rose-400"
-                      }`}
+                      className={`font-mono text-sm font-semibold ${tone(snap?.realized_pnl_net_usd)}`}
                     >
-                      ${snap?.realized_pnl_net_usd?.toFixed(2) ?? "0.00"}
+                      {usd(snap?.realized_pnl_net_usd, true)}
                     </span>
                   </div>
                   <div className="rounded border border-white/5 bg-black/20 p-2.5">
                     <span className="text-zinc-500 block">Drawdown</span>
                     <span className="font-mono text-sm font-semibold text-zinc-300">
-                      {snap?.equity_drawdown !== null && snap?.equity_drawdown !== undefined
-                        ? `${(snap.equity_drawdown * 100).toFixed(2)}%`
-                        : "0.00%"}
+                      {percent(snap?.drawdown_pct)}
                     </span>
                   </div>
                   <div className="rounded border border-white/5 bg-black/20 p-2.5">
                     <span className="text-zinc-500 block">Open Positions</span>
                     <span className="font-mono text-sm font-semibold text-zinc-300">
-                      {snap?.open_positions ?? 0}
+                      {snap?.open_positions ?? "unknown"}
                     </span>
                   </div>
                 </div>
@@ -331,13 +343,13 @@ export default function TradingDashboardPage() {
                   <div className="flex justify-between">
                     <span className="text-zinc-500">Process State:</span>
                     <span className="font-mono text-zinc-300">
-                      {bot.process_state || "running"}
+                      {bot.process_state || "unknown"}
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-zinc-500">Execution Kind:</span>
                     <span className="font-mono text-zinc-300">
-                      {bot.execution_kind || "paper_sim"}
+                      {bot.execution_kind || "unknown"}
                     </span>
                   </div>
                   <div className="flex justify-between">
@@ -349,6 +361,28 @@ export default function TradingDashboardPage() {
                             .map(([k, v]) => `${k}:${v}`)
                             .join(", ")}
                     </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 pt-1">
+                    <span className="text-zinc-500">
+                      {bot.restart.kept_stopped
+                        ? "ARIA leaves it stopped"
+                        : bot.restart.enabled
+                        ? "ARIA restarts it if it dies"
+                        : "ARIA does not restart it"}
+                    </span>
+                    {(bot.restart.enabled || bot.restart.kept_stopped) && (
+                      <button
+                        onClick={() => handleKeepStopped(bot.bot_id, !bot.restart.kept_stopped)}
+                        title={
+                          bot.restart.kept_stopped
+                            ? "ARIA may start it again if it dies"
+                            : "Press this if you closed it on purpose. It does not stop a running bot."
+                        }
+                        className="shrink-0 rounded border border-white/10 px-2 py-1 text-zinc-300 hover:bg-white/5"
+                      >
+                        {bot.restart.kept_stopped ? "Allow restarts" : "Keep stopped"}
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -377,8 +411,8 @@ export default function TradingDashboardPage() {
             <ul className="space-y-2 list-disc list-inside text-zinc-400">
               <li>
                 <strong className="text-zinc-200">Autonomous Restarts:</strong>{" "}
-                Permitted only via dedicated bot supervisors (GoldBot task scheduler,
-                Copier watchdog, Edge paper_runtime).
+                Only through each bot&apos;s own Start file, and only when the bot and its
+                window are both gone. A stopped bot with its window open is reported instead.
               </li>
               <li>
                 <strong className="text-zinc-200">Rate Limit:</strong> Max 3

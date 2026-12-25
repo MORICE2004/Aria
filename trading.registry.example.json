@@ -18,6 +18,9 @@
         "process_patterns": [
           "Run-Bot.ps1 -Bot Copier"
         ],
+        "bot_patterns": [
+          "-m gold_copier"
+        ],
         "cwd": "C:\\path\\to\\Trading Bots"
       }
     },
@@ -38,6 +41,9 @@
         "process_patterns": [
           "Run-Bot.ps1 -Bot GoldBot"
         ],
+        "bot_patterns": [
+          "main.py paper"
+        ],
         "cwd": "C:\\path\\to\\Trading Bots"
       }
     },
@@ -57,6 +63,9 @@
         ],
         "process_patterns": [
           "Run-Bot.ps1 -Bot Edge"
+        ],
+        "bot_patterns": [
+          "edgelab.forward.paper_runtime"
         ],
         "cwd": "C:\\path\\to\\Trading Bots"
       }

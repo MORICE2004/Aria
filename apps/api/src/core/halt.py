@@ -22,6 +22,14 @@ async def is_halted(session: AsyncSession) -> bool:
     return bool(state and state.emergency_stop)
 
 
+async def may_act_alone(session: AsyncSession) -> bool:
+    """For work nobody asked for just now. "Pause" ends that too, not only the stop."""
+    from src.models import AutonomyState
+
+    state = await session.get(AutonomyState, "singleton", populate_existing=True)
+    return not (state and (state.emergency_stop or state.paused))
+
+
 async def require_running(session: AsyncSession) -> None:
     if await is_halted(session):
         raise ExecutionHalted("emergency stop is active")

@@ -8,10 +8,13 @@ Validates Morice's standing policy (§13 / Step 6):
 5. Supervisor execution: triggers allowed command, logs AuditEvent, and queues WhatsApp notification.
 """
 
+from dataclasses import replace
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 import asyncio
+import json
 import subprocess
 import time
 
@@ -21,15 +24,16 @@ from sqlalchemy.pool import StaticPool
 from sqlalchemy import select
 
 from src.db import Base
-from src.models import AuditEvent, Contact, OutboundMessage
+from src.models import AuditEvent, AutonomyState, Contact, OutboundMessage
 from src.trading.contract import Wallet, Outcomes
-from src.trading.ingest import Reading, Status
+from src.trading.ingest import Reading, Status, assess
 from src.trading import processes, recovery, registry
 from src.trading.processes import ProcessState
 from src.trading.recovery import attempt_auto_recovery, can_restart, is_bot_latched
 from src.trading.registry import BotEntry, RecoveryPlan
 
 NOW = datetime(2026, 11, 23, 10, 0, tzinfo=timezone.utc)
+_real_scan = processes._scan
 
 
 async def _setup_session():
@@ -104,6 +108,7 @@ def _no_real_processes(monkeypatch):
     launched: list[tuple[str, ...]] = []
     monkeypatch.setattr(recovery, "_launch", lambda plan: launched.append(plan.command))
     monkeypatch.setattr(processes, "_scan", lambda: ["powershell -command query"])
+    monkeypatch.setattr(recovery, "_started", time.monotonic() - recovery.STARTUP_GRACE_SECONDS)
     yield launched
     processes.reset()
 
@@ -264,6 +269,132 @@ async def test_a_running_bot_is_not_started_again(tmp_path, _no_real_processes, 
     assert _no_real_processes == []
 
 
+WINDOW = "pwsh -noexit -file c:\\bots\\run-bot.ps1 -bot goldbot"
+SUPERVISOR = "python.exe -u main.py paper --local config/minlot.yaml supervise"
+
+
+def _long_silent(bot_id="gold_bot"):
+    old = _make_reading(bot_id, Status.STALE, "last heartbeat 1800s ago")
+    old.snapshot.source_time_utc = NOW - timedelta(minutes=30)
+    return old
+
+
+def _with_bot_pattern(entry):
+    return replace(entry, recovery=replace(entry.recovery, bot_patterns=("minlot.yaml supervise",)))
+
+
+@pytest.mark.asyncio
+async def test_a_bot_that_gave_up_in_an_open_window_is_reported_once(tmp_path, _no_real_processes, monkeypatch):
+    """The start files keep their window open, so the window hid every real crash."""
+    entry = _with_bot_pattern(_entry(tmp_path))
+    monkeypatch.setattr(processes, "_scan", lambda: [WINDOW])
+    engine, session = await _setup_session()
+    try:
+        (restarted, reason), sent, _ = await _attempt(entry, _long_silent(), session=session)
+        assert not restarted and "window is still open" in reason
+        _, sent, _ = await _attempt(entry, _long_silent(), NOW + timedelta(hours=3), session)
+        assert len(sent) == 1 and "HAS STOPPED" in sent[0]
+        assert _no_real_processes == []
+    finally:
+        await session.close()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_the_window_gets_time_to_start_the_bot_again_itself(tmp_path, monkeypatch):
+    monkeypatch.setattr(processes, "_scan", lambda: [WINDOW])
+    (restarted, _), sent, _ = await _attempt(_with_bot_pattern(_entry(tmp_path)))
+    assert not restarted and sent == []
+
+
+@pytest.mark.parametrize("line", [WINDOW + "\n" + SUPERVISOR, SUPERVISOR])
+@pytest.mark.asyncio
+async def test_a_running_supervisor_means_alive_with_or_without_its_window(
+    tmp_path, _no_real_processes, monkeypatch, line
+):
+    monkeypatch.setattr(processes, "_scan", lambda: line.split("\n"))
+    (restarted, reason), sent, _ = await _attempt(_with_bot_pattern(_entry(tmp_path)), _long_silent())
+    assert not restarted and "still executing" in reason and sent == []
+    assert _no_real_processes == []
+
+
+@pytest.mark.parametrize("change", [{"emergency_stop": True}, {"paused": True}])
+@pytest.mark.asyncio
+async def test_a_stop_pressed_while_processes_are_listed_is_obeyed(tmp_path, _no_real_processes, monkeypatch, change):
+    """Listing can take a minute. The stop used to be asked about only before it."""
+    engine, session = await _setup_session()
+
+    async def pressed_meanwhile(patterns, **kw):
+        session.add(AutonomyState(id="singleton", **change))
+        await session.commit()
+        return ProcessState.DEAD
+
+    monkeypatch.setattr(processes, "state_of", pressed_meanwhile)
+    try:
+        (restarted, reason), sent, audits = await _attempt(_entry(tmp_path), session=session)
+        assert not restarted and "while ARIA was checking" in reason
+        assert _no_real_processes == [] and audits == [] and sent == []
+    finally:
+        await session.close()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_bot_he_closed_on_purpose_stays_closed(tmp_path, _no_real_processes):
+    entry = _entry(tmp_path)
+    engine, session = await _setup_session()
+    try:
+        await recovery.keep_stopped(session, "gold_bot", True)
+        (restarted, reason), _, _ = await _attempt(entry, session=session)
+        assert not restarted and "keep gold_bot stopped" in reason and _no_real_processes == []
+        assert not await recovery.is_kept_stopped(session, "gold_copier")
+        await recovery.keep_stopped(session, "gold_bot", False)
+        assert (await _attempt(entry, session=session))[0][0]
+    finally:
+        await session.close()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_restarted_just_after_aria_starts(tmp_path, _no_real_processes, monkeypatch):
+    """At sign-in the owner's own starter opens the bots; two starters would race."""
+    monkeypatch.setattr(recovery, "_started", time.monotonic())
+    (restarted, reason), _, _ = await _attempt(_entry(tmp_path))
+    assert not restarted and "only just started" in reason and _no_real_processes == []
+
+
+@pytest.mark.asyncio
+async def test_the_copier_lock_is_found_beside_the_run_being_watched(tmp_path, _no_real_processes):
+    """No registry ever set lock_path, so the documented lock rule never ran."""
+    status = tmp_path / "copier-run" / "exports" / "EXP" / "status.json"
+    status.parent.mkdir(parents=True)
+    entry = replace(_entry(tmp_path, "gold_copier"), status_path=status)
+    lock = tmp_path / "copier-run" / "gold_copier.lock"
+    lock.write_text("123")
+    (restarted, reason), _, _ = await _attempt(entry)
+    assert not restarted and "Lock file exists" in reason and lock.exists()
+
+
+@pytest.mark.parametrize("adapter, name, bot, change", [
+    ("edge_v1", "edge_status.json", "multi_market_edge", lambda raw: raw.update(process_state="SAFETY_STOP")),
+    ("goldbot_v1", "goldbot_status.json", "gold_bot",
+     lambda raw: raw["health"].update(process_state="STOPPED", block_reason="INTEGRITY: ledger mismatch")),
+    ("copier_v1", "copier_status.json", "gold_copier",
+     lambda raw: raw["wallet"].update(halt_latch="DRAWDOWN")),
+])
+def test_a_safety_stop_is_recognised_in_a_real_status_file(tmp_path, adapter, name, bot, change):
+    """The older latch tests invent the detail text. These go through the real reader."""
+    raw = json.loads((Path(__file__).parent / "fixtures" / "trading" / name).read_text(encoding="utf-8"))
+    change(raw)
+    status = tmp_path / "a" / "b" / "c" / "status.json"
+    status.parent.mkdir(parents=True)
+    status.write_text(json.dumps(raw), encoding="utf-8")
+    entry = BotEntry(bot_id=bot, adapter=adapter, experiment_id=None, status_path=status)
+    reading = assess(entry, datetime.now(timezone.utc))
+    assert reading.snapshot is not None
+    assert is_bot_latched(reading, entry)[0]
+
+
 @pytest.mark.asyncio
 async def test_not_knowing_is_not_the_same_as_dead(tmp_path, _no_real_processes, monkeypatch):
     monkeypatch.setattr(processes, "_scan", lambda: None)
@@ -347,3 +478,20 @@ def test_the_registry_drops_a_faulty_recovery_entry_but_keeps_the_bot(tmp_path):
         parsed = registry.parse({"bots": [{**row, "recovery": bad}]})
         assert parsed.bots["gold_bot"].recovery is None
         assert "recovery ignored" in parsed.problems[0]
+
+
+@pytest.mark.parametrize("hidden, bot_known, expected", [
+    ("pwsh.exe", True, True),        # an administrator window of his own once blocked every restart
+    ("pwsh.exe", False, False),      # without the bot's own pattern, that window could be the bot's
+    ("python.exe", True, False),     # this one could be the bot itself
+])
+@pytest.mark.asyncio
+async def test_a_hidden_process_blocks_only_when_it_could_be_the_bot(
+    tmp_path, _no_real_processes, monkeypatch, hidden, bot_known, expected
+):
+    listed = [{"Name": "powershell.exe", "CommandLine": "powershell -command query"}, {"Name": hidden, "CommandLine": None}]
+    monkeypatch.setattr(processes, "_scan", _real_scan)
+    monkeypatch.setattr(processes.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=json.dumps(listed)))
+    entry = _with_bot_pattern(_entry(tmp_path)) if bot_known else _entry(tmp_path)
+    (restarted, _), _, _ = await _attempt(entry)
+    assert restarted is expected

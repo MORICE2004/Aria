@@ -35,14 +35,15 @@ ARIA oversees Morice's three running PAPER trading bots (`gold_bot`, `gold_copie
 
 ## 3. Step 6 Autonomous Recovery Policy
 Standing policy from Morice (*"ARIA is live and can fix things if am not here"*):
-- **Dead Process Restart:** When a bot is dead (`STALE` or `STOPPED`) and has no alive process, ARIA may automatically invoke that bot's supervisor:
-  - **gold_bot:** `schtasks /Run /TN "GoldBot Paper Supervisor"`
-  - **gold_copier:** `cd "C:\Users\MORICE\Desktop\gold-copier-fix" && .venv\Scripts\python.exe -m gold_copier watchdog --require-experiment`
-  - **multi_market_edge:** `cd "C:\Users\MORICE\Desktop\MULTI MARKET BOT\edge-lab" && set PYTHONPATH=src && .venv\Scripts\python.exe -m edgelab.forward.paper_runtime supervise --config "C:\Users\MORICE\Desktop\MULTI MARKET BOT\commissioning\runtime\edge.local.json"`
+- **Dead Process Restart:** When a bot is dead (`STALE` or `STOPPED`) and neither the bot nor its window is there, ARIA opens the same `Start *.cmd` file Morice uses. The files, and what counts as the bot (`bot_patterns`) or its window (`process_patterns`), are in `trading.registry.local.json`; `"enabled": true` per bot switches it on.
+- **Window still open, bot gone:** not restarted. The bot gave up or was stopped, and its window says why. ARIA reports it once.
+- **Never during a pause or stop, and never in ARIA's first ten minutes,** when `Auto-Start Bots.ps1` is opening the bots itself. Pause and stop are asked again right before the start.
+- **Keep stopped:** a button on `/trading`. A bot closed on purpose stays closed until "Allow restarts".
 - **Rate Limit:** Maximum 3 restarts per bot per rolling hour, durably counted from `AuditEvent` rows (`event == 'auto_recovery_restart'`).
 - **Safety Interlocks:**
   - `gold_copier.lock` is **NEVER** deleted by ARIA. If present while dead, restart is blocked and an alert is sent.
-  - Latched bots (`latch yes`, `integrity stop`, exit code 13, or `EMERGENCY_STOP` file in experiment supervisor directory) are **NEVER** restarted.
+    The Copier leaves this file on disk after every run, so in practice this rule means ARIA never restarts the Copier, only reports it.
+  - Latched bots (a halt latch in the wallet, `SAFETY_STOP`, a stop with an integrity, risk, halt or manual reason, or GoldBot's `EMERGENCY_STOP` file) are **NEVER** restarted.
 - **Code Fixes:** Any bug fixes must be written on a branch with tests. Deploying a code change to a running bot requires Morice's explicit OK on WhatsApp.
 
 ## 4. Scheduled Reports & Incident Alerts
