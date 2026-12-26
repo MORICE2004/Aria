@@ -117,6 +117,13 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     telegram_webhook_secret: str = ""
 
+    # --- ARIA's phone number (Twilio) ---
+    # Written by scripts/enable-phone.ps1. The line stays closed until all four are set.
+    twilio_auth_token: str = ""
+    phone_public_url: str = ""   # https address of the phone gateway, nothing else
+    phone_callers: str = ""      # numbers that may call, with country code, comma separated
+    phone_code: str = ""         # 6 to 12 digits the caller types
+
     # --- Instagram Channel (Meta Graph API) ---
     instagram_access_token: str = ""
     instagram_verify_token: str = ""

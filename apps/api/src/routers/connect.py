@@ -24,6 +24,7 @@ from pydantic import BaseModel
 router = APIRouter(prefix="/connect", tags=["connect"])
 
 WEB_PORT = 3000
+CALL_PORT = 8444        # scripts/enable-calls.ps1; 443 is only for the phone line
 
 
 class ConnectInfo(BaseModel):
@@ -109,7 +110,7 @@ def detect_call_url() -> str | None:
         served = json.loads(done.stdout or b"{}").get("Web") or {}
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return None
-    name = next((address[:-4] for address in served if address.endswith(":443")), None)
+    name = next((address for address in served if address.endswith(f":{CALL_PORT}")), None)
     return f"https://{name}/call" if name else None
 
 

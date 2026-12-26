@@ -141,8 +141,8 @@ def test_the_call_address_is_only_shown_when_it_is_really_served(client: TestCli
     def tailscale(stdout):
         monkeypatch.setattr(connect_module.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=stdout))
 
-    tailscale(json.dumps({"Web": {"pc.tail1.ts.net:8443": {}, "pc.tail1.ts.net:443": {}}}).encode())
-    assert client.get("/connect").json()["call_url"] == "https://pc.tail1.ts.net/call"
+    tailscale(json.dumps({"Web": {"pc.tail1.ts.net:443": {}, "pc.tail1.ts.net:8443": {}, "pc.tail1.ts.net:8444": {}}}).encode())
+    assert client.get("/connect").json()["call_url"] == "https://pc.tail1.ts.net:8444/call"
     assert client.get("/connect/qr?call=true").status_code == 200
     tailscale(b"No serve config")
     assert client.get("/connect").json()["call_url"] is None

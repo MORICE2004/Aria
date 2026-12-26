@@ -94,6 +94,11 @@ async def lifespan(app: FastAPI):
         start_poller(SessionMaker, interval=settings.trading_poll_seconds)
         started.append(stop_poller)
 
+    from src.phone.gateway import start_phone_line, stop_phone_line
+
+    if await start_phone_line():
+        started.append(stop_phone_line)
+
     from src.core.events import AriaEventType, emit_event
 
     emit_event(

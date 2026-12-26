@@ -165,17 +165,21 @@ def client() -> TestClient:
 
     asyncio.run(_create())
 
-    # Three places use the module-level SessionMaker instead of a request
+    # These places use the module-level SessionMaker instead of a request
     # session, because they outlive a single request: the streaming chat
-    # endpoint, the queue drain, and the gateway executor that hands a message
+    # endpoint, the queue drain, a phone call, and the gateway executor that hands a message
     # to the outbound queue. Point them all at the test database — otherwise a
     # test that triggers an autonomous send would write to real Postgres.
+    import src.phone.call as phone_call_module
+    import src.phone.gateway as phone_gateway_module
     import src.routers.chat as chat_module
     import src.routers.whatsapp as whatsapp_module
     import src.whatsapp.sending as sending_module
 
     originals = {
         chat_module: chat_module.SessionMaker,
+        phone_call_module: phone_call_module.SessionMaker,
+        phone_gateway_module: phone_gateway_module.SessionMaker,
         whatsapp_module: whatsapp_module.SessionMaker,
         sending_module: sending_module.SessionMaker,
     }

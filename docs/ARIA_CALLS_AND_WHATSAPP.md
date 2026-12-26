@@ -29,6 +29,31 @@ From your phone:
 
 Only your own Tailscale devices can open the address, and the ARIA password is still needed.
 
+## Her own phone number
+
+A number from Twilio that you can call from any phone, without the internet on it. You type a code, then talk. Talk over
+her or press any key to cut in; say goodbye or hang up to end. She rings off after a minute of silence or 30 minutes.
+
+**Costs** (Twilio's prices, December 2026): a US number is $1.15 a month plus about $0.013 a minute ($0.0085 for the call
+and $0.0044 to stream its sound). A German number is $1.35 a month plus about $0.014 a minute. **Your own phone company
+charges you for the call as well**, and from Germany a US number is a call abroad. The Call page above costs nothing.
+
+**Setting it up**
+
+1. Open an account at twilio.com and upgrade it: a trial account only plays Twilio's own messages. Leave automatic
+   recharge off, so it can never cost more than what you loaded.
+2. Buy a number that can do **Voice**.
+3. On this PC: `.\scripts\enable-phone.ps1`. It asks for the account's Auth Token, the number you will call from and a
+   code of 6 to 12 digits, keeps them in `.env`, and shows a web address. `-Off` closes the line again.
+4. In Twilio, open the number, and under Voice > "A call comes in" choose Webhook, paste the address, choose HTTP POST.
+
+**Who gets through.** This is the one part of ARIA the public internet can reach, so it is a separate small program with
+nothing of the dashboard behind it (`apps/api/src/phone/gateway.py`). Requests must be signed by your Twilio account, the
+call must come from your number, and because a number can be faked, the code must be right. Three wrong codes end the
+call; six in an hour close the line for an hour and she tells you on WhatsApp. She cannot work your PC from a call.
+
+Twilio carries the call, so it handles the sound and sees the code. Her speech recognition still runs on this PC.
+
 ## What leaves the PC
 
 Sound is turned into words on this PC and dropped; no recording is stored. The words go to Claude to be answered. Her
@@ -43,6 +68,7 @@ voice notes travel through WhatsApp like any other message.
 | Not losing or repeating one | `apps/wa-bridge/spool/commands` until ARIA says it is done; one answer per message id |
 | Answering | `apps/api/src/trading/chat.py`, through the same `chat.respond` as the dashboard, without the PC tools |
 | Voice note out | `outbound_messages.voice`; the sound is made when the message is sent, before the last stop check |
+| Her phone number | `apps/api/src/phone`: `gateway.py` (who gets through), `call.py` (the call), `sound.py` |
 | A call | `POST /voice/turn`, `apps/web/src/app/call`, `apps/web/src/lib/call.ts` |
 
 `ffmpeg` must be on the PATH of the window that runs the API.

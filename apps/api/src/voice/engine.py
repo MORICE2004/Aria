@@ -39,7 +39,7 @@ class SpeechEngine:
         return reply["text"].strip()
 
     async def say(self, text: str, kind: str) -> tuple[bytes, float]:
-        """`kind` is "ogg" for a WhatsApp voice note or "mp3" for a browser."""
+        """`kind` is "ogg" for a WhatsApp voice note, "mp3" for a browser, "mulaw" for a phone line."""
         reply = await self._ask({"op": "say", "text": text, "format": kind})
         return base64.b64decode(reply["audio"]), reply["seconds"]
 

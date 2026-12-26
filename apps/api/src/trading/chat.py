@@ -101,7 +101,7 @@ async def _ask_aria(session: AsyncSession, text: str, *, spoken: bool, model_rou
         conversation = Conversation(id=CONVERSATION_ID, title="WhatsApp")
         session.add(conversation)
         await session.commit()
-    response = await chat.respond(session, conversation, text, model_router, memory, spoken=spoken, whatsapp=True)
+    response = await chat.respond(session, conversation, text, model_router, memory, spoken=spoken, channel="whatsapp")
     return "".join([chunk async for chunk in response.body_iterator]).strip()
 
 

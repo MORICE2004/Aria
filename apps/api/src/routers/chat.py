@@ -12,6 +12,7 @@ so history never silently loses an exchange.
 
 import logging
 import re
+from typing import Literal
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -43,9 +44,13 @@ SYSTEM_PROMPT = (
 # A spoken conversation can go on all day. Only the recent part is sent.
 SPOKEN_HISTORY = 16
 
-# From WhatsApp she answers and keeps his list, but does not work his PC: a
-# message is never enough for that, not even one from his own number.
-NOT_FROM_WHATSAPP = frozenset({"use_computer", "computer_control"})
+# From WhatsApp or the phone she answers and keeps his list, but does not work
+# his PC: a message or a call is never enough for that, not even from his number.
+NOT_FROM_AFAR = frozenset({"use_computer", "computer_control"})
+ON_THE_PHONE = (
+    "\n\nHe has called you on the phone and hears every word, so keep answers short. "
+    "You cannot work his PC from here; he can ask for that on the dashboard or at the PC."
+)
 ON_WHATSAPP = (
     "\n\nHe is writing to you on WhatsApp. Keep it short. *Bold* takes single asterisks; no headings, tables or links. "
     "You cannot work his PC from here; he can ask for that on the dashboard or at the PC."
@@ -147,9 +152,10 @@ async def send_message(
 
 async def respond(
     session: AsyncSession, conversation: Conversation, content: str, model_router, memory: MemoryService,
-    *, spoken: bool = False, whatsapp: bool = False,
+    *, spoken: bool = False, channel: Literal["dashboard", "whatsapp", "phone"] = "dashboard",
 ) -> StreamingResponse:
     """Answer one message in a conversation. Typed or spoken, it is the same ARIA."""
+    afar = channel != "dashboard"
     conversation_id = conversation.id
 
     # Checked before the retrieval below, which would otherwise embed and search
@@ -197,7 +203,7 @@ async def respond(
     # assistant can look things up itself when a question needs it.
     hits = [] if spoken else await memory.search(session, content, k=4)
     relevant = [h for h in hits if h.score >= 0.55]
-    system_prompt = SYSTEM_PROMPT + (ON_WHATSAPP if whatsapp else "")
+    system_prompt = SYSTEM_PROMPT + {"whatsapp": ON_WHATSAPP, "phone": ON_THE_PHONE}.get(channel, "")
     if relevant:
         emit_event(
             AriaEventType.MEMORY_RETRIEVED,
@@ -223,7 +229,7 @@ async def respond(
     )
     earlier = list(result.scalars())
     confirmed = _confirmed(earlier[-1] if earlier else None, content)
-    if spoken or whatsapp:
+    if spoken or afar:
         earlier = earlier[-SPOKEN_HISTORY:]
         while earlier and earlier[0].role != "user":
             earlier.pop(0)
@@ -250,7 +256,7 @@ async def respond(
             # Its own session: the request's may be closed while this is streaming.
             async with SessionMaker() as work:
                 turn = tools.Turn(session=work, memory=memory, read_others=heard_others,
-                                  barred=NOT_FROM_WHATSAPP if whatsapp else frozenset())
+                                  barred=NOT_FROM_AFAR if afar else frozenset())
                 async for chunk in agent.reply(
                     turn, model_router, history, system=system_prompt, spoken=spoken, confirmed=confirmed,
                 ):

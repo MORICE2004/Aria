@@ -16,6 +16,7 @@ Updated 2026-11-23 (Trading Supervisor, WhatsApp Autonomous Integration & Keep-A
 - **Short questions about the bots** ("status", "how is goldbot") are answered from the bots' own files without a model. Everything else goes to the same assistant as the dashboard, without the tools that work his PC.
 - **Voice notes** are heard and answered as voice notes, made on this PC. See `docs/ARIA_CALLS_AND_WHATSAPP.md`, also for the call page.
 - **After a stop or pause nothing leaves, not even an answer to him.**
+- **Her phone number** (`apps/api/src/phone`, port 8010) is the only part the public internet may reach, on Tailscale port 443. It stays closed until `scripts/enable-phone.ps1` has been run. Never put the dashboard or the API on 443.
 - **Strict Allowlist:** Responds strictly to the WhatsApp account the sender is linked to.
 
 
