@@ -315,8 +315,7 @@ def decide(signals: Signals) -> Outcome:
             "(trust alone is not permission)",
         )
 
-    casual_actions = {"greeting", "routine_reply", "status_update"}
-    if signals.action not in signals.allowed_actions and signals.action not in casual_actions:
+    if signals.action not in signals.allowed_actions:
         return out(
             Decision.ASK_USER,
             f"'{signals.action}' is not in the actions MORICE allowed for "

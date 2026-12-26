@@ -360,6 +360,9 @@ async def update_contact(
     # when MORICE makes it himself.
 
     if body.allowed_actions is not None:
+        if not body.allowed_actions:
+            # An empty list means "never chosen", which stands for the defaults.
+            raise HTTPException(422, "To allow nothing, switch autonomy off for this contact.")
         unknown = set(body.allowed_actions) - set(risk.ACTION_TYPES)
         if unknown:
             raise HTTPException(

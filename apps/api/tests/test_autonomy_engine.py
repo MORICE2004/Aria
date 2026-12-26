@@ -386,6 +386,12 @@ def test_action_outside_the_allowed_list_escalates() -> None:
     assert "not in the actions MORICE allowed" in outcome.reasons[0]
 
 
+@pytest.mark.parametrize("action", ["greeting", "routine_reply", "status_update"])
+def test_even_small_talk_needs_to_be_on_the_allowed_list(action) -> None:
+    outcome = decide(_signals(action=action, allowed_actions=("scheduling",)))
+    assert outcome.decision is Decision.ASK_USER
+
+
 def test_forbidden_actions_win_over_allowed_actions() -> None:
     """A contradictory policy resolves to the safer reading."""
     outcome = decide(
