@@ -44,6 +44,9 @@ Write-Host "  [2/4] Checking API Server (Port 8000)..." -NoNewline
 $apiRunning = (Get-NetTCPConnection -LocalPort 8000 -ErrorAction SilentlyContinue | Where-Object { $_.State -eq "Listen" })
 if ($apiRunning) {
   Write-Host " ALREADY RUNNING (PID: $($apiRunning.OwningProcess))" -ForegroundColor Green
+} elseif (Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" | Where-Object { $_.CommandLine -like "*uvicorn src.main:app*" -and $_.ProcessId -ne $PID }) {
+  # Its window is there and tries again every 10 seconds; a second one would fight it for the port.
+  Write-Host " STARTING (its window is already open)" -ForegroundColor Green
 } else {
   Start-Process powershell -WindowStyle Minimized -ArgumentList '-NoExit', '-Command', `
     "cd '$api'; while (`$true) { .\.venv\Scripts\python.exe -m uvicorn src.main:app --host 0.0.0.0 --port 8000; Write-Host 'API stopped; starting it again in 10 seconds'; Start-Sleep -Seconds 10 }"
