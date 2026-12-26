@@ -8,7 +8,7 @@
 const RATE = 16000; // what her ears work with
 const QUIET_ENDS_S = 1.0; // this much silence means he has finished
 const LEAD_IN_S = 0.4; // kept from before he was noticed, or the first word is clipped
-const SHORTEST_S = 0.3; // less than this was a knock or a cough
+const SHORTEST_S = 0.08; // a quick "yes" or "stop" is loud for only 0.15 s; less than this was a click
 const LONGEST_S = 45;
 const LOUDER_THAN_ROOM = 3;
 const FAINTEST = 0.008;

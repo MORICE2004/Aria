@@ -32,9 +32,12 @@ test("one thing he says is returned once he stops, with its beginning", () => {
   expect(feed(listener, 0.001, 3)).toBeNull();
 });
 
-test("a knock is not speech, and a noisy room is learned", () => {
+test("a click is not speech, a quick yes is, and a noisy room is learned", () => {
   const listener = new Listener(RATE);
-  expect(feed(listener, 0.2, 0.1)).toBeNull();
+  expect(listener.feed(block(0.2))).toBeNull();
+  expect(feed(listener, 0.001, 3)).toBeNull();
+  feed(listener, 0.1, 0.15);
+  expect(feed(listener, 0.001, 3)).not.toBeNull();
   expect(feed(listener, 0.001, 3)).toBeNull();
   feed(listener, 0.05, 60); // a loud fan
   expect(feed(listener, 0.05, 10)).toBeNull();

@@ -95,6 +95,7 @@ WHY_SENT = _command(
 STOP = _command(
     r"stop",
     r"stop\s+(?:it|now|everything)",
+    r"simamisha\s+(?:kila\s+kitu|zote|yote)",
     r"emergency\s+stop",
     r"stop\s+(?:aria|yourself)",
     r"stop\s+(?:replying|sending|answering)(?:\s+to)?(?:\s+whats\s*app)?",

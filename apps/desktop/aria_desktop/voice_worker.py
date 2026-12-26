@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -31,7 +32,12 @@ PAUSE_S = 0.25
 FORMATS = {
     "ogg": ["-c:a", "libopus", "-b:a", "24k", "-ar", "48000", "-application", "voip", "-f", "ogg"],
     "mp3": ["-c:a", "libmp3lame", "-b:a", "48k", "-f", "mp3"],
+    "mulaw": ["-c:a", "pcm_mulaw", "-ar", "8000", "-f", "mulaw"],      # a phone line
 }
+
+
+# His languages use these letters. Anything else is a guess at a noise.
+_LATIN = re.compile(r"[\u0000-\u024f\u2010-\u2026]+")
 
 
 class SpeechError(Exception):
@@ -61,6 +67,15 @@ def encode(samples: np.ndarray, rate: int, kind: str) -> bytes:
                    samples.astype(np.float32).tobytes())
 
 
+def tidy(samples: np.ndarray) -> np.ndarray:
+    """One thing he said, at a good volume, with the same short quiet around it."""
+    level = np.convolve(np.abs(samples), np.ones(320, dtype=np.float32) / 320, "same")
+    loud = np.flatnonzero(level > level.max() / 20)
+    said = samples[max(0, loud[0] - speech.RATE // 7):loud[-1] + speech.RATE // 4]
+    quiet = np.zeros(speech.RATE * 3 // 10, dtype=np.float32)
+    return np.concatenate([quiet, said * min(8.0, 0.6 / max(1e-6, float(np.abs(said).max()))), quiet])
+
+
 class Worker:
     def __init__(self, home: Path) -> None:
         if models.missing(home):
@@ -73,7 +88,7 @@ class Worker:
         vad = sherpa_onnx.VadModelConfig()
         vad.silero_vad.model = str(models.path(self._home, "voice-detector"))
         vad.silero_vad.min_silence_duration = 0.5
-        vad.silero_vad.min_speech_duration = 0.2
+        vad.silero_vad.min_speech_duration = 0.1      # a quick "yes" is 0.15
         vad.silero_vad.max_speech_duration = PIECE_S
         vad.sample_rate = speech.RATE
         detector = sherpa_onnx.VoiceActivityDetector(vad, buffer_size_in_seconds=60)
@@ -90,7 +105,12 @@ class Worker:
     def hear(self, data: bytes) -> str:
         # A little quiet at the end, or the last word can be cut off.
         samples = np.concatenate([decode(data), np.zeros(speech.RATE // 2, dtype=np.float32)])
-        return " ".join(filter(None, (self._text.read(piece) for piece in self._pieces(samples))))
+        pieces = list(self._pieces(samples))
+        if pieces and len(samples) <= PIECE_S * speech.RATE:
+            # The detector clips beginnings: "stop everything" became "everything".
+            # Something this short is better read whole; it only had to contain speech.
+            pieces = [tidy(samples)]
+        return " ".join(text for piece in pieces if (text := self._text.read(piece)) and _LATIN.fullmatch(text))
 
     def _make(self, sentence: str) -> tuple[np.ndarray, int]:
         lang = language(sentence)
