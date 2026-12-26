@@ -4,6 +4,7 @@ Ingest persists before it processes: see `src/whatsapp/queue.py` for why that
 ordering is the difference between a durable channel and a lossy one.
 """
 
+import base64
 import hashlib
 import secrets
 from datetime import datetime, timezone
@@ -17,6 +18,7 @@ from src.core.config import get_settings
 from src.db import SessionMaker, get_session
 from src.llm import get_router
 from src.communication import learning as comm_learning
+from src.memory import get_memory_service
 from src.models import (
     AuditEvent,
     AutonomousResponse,
@@ -31,6 +33,7 @@ from src.models import (
     ShadowEvaluation,
     WhatsAppMessage,
 )
+from src.voice.engine import SpeechEngine, SpeechUnavailable, get_speech
 from src.whatsapp import (
     autonomy,
     decision,
@@ -623,7 +626,6 @@ async def ingest_message(
 
     body_text = body.body.strip()
     if not body_text and body.audio_base64:
-        import base64
         import logging
         from src.llm import get_router
         from src.llm.router import TaskClass
@@ -1112,6 +1114,23 @@ async def may_deliver(
     return {"go": await sending.may_deliver(session, body.id)}
 
 
+@ingest_router.post("/outbound/audio")
+async def outbound_audio(
+    body: MayDeliverIn, request: Request, session: AsyncSession = Depends(get_session),
+    speech: SpeechEngine = Depends(get_speech),
+):
+    """A claimed message as a voice note. Made now and stored nowhere."""
+    _require_ingest_secret(request)
+    message = await session.get(OutboundMessage, body.id)
+    if message is None or not message.voice or message.status != "claimed":
+        raise HTTPException(404, "No voice message to send")
+    try:
+        sound, seconds = await speech.say(message.body, "ogg")
+    except SpeechUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return {"audio_base64": base64.b64encode(sound).decode(), "seconds": seconds}
+
+
 class ConfirmSendIn(BaseModel):
     id: str
     ok: bool
@@ -1160,7 +1179,9 @@ async def release_outbound(
 
 class OwnerCommandIn(BaseModel):
     handle: str
-    body: str
+    body: str = Field(default="", max_length=32_000)
+    # A voice note of his. Turned into words here and dropped.
+    audio_base64: str | None = Field(default=None, max_length=8_000_000)
     message_id: str
     name: str = ""
     timestamp: float | None = None
@@ -1171,8 +1192,11 @@ async def handle_owner_command(
     body: OwnerCommandIn,
     request: Request,
     session: AsyncSession = Depends(get_session),
+    model_router=Depends(get_router),
+    memory=Depends(get_memory_service),
+    speech: SpeechEngine = Depends(get_speech),
 ):
-    """Receive an incoming text from Morice on WhatsApp and generate a response."""
+    """Something Morice wrote or said to ARIA on WhatsApp. She answers the same way."""
     _require_ingest_secret(request)
     from src.trading.chat import process_owner_whatsapp_message
 
@@ -1181,7 +1205,10 @@ async def handle_owner_command(
         handle=body.handle,
         text=body.body,
         message_id=body.message_id,
-        name=body.name,
+        audio=base64.b64decode(body.audio_base64) if body.audio_base64 else None,
+        model_router=model_router,
+        memory=memory,
+        speech=speech,
     )
     return res
 

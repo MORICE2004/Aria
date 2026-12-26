@@ -7,15 +7,25 @@
 /**
  * Where the API lives. Defaults to port 8000 on WHATEVER host served this
  * page — so opening the dashboard from a phone at http://192.168.x.x:3000
- * automatically talks to the API on the same machine. Override with
- * NEXT_PUBLIC_API_URL when they're on different hosts.
+ * automatically talks to the API on the same machine. Over https the API is on
+ * port 8443, where scripts/enable-calls.ps1 puts it: a secure page may not talk
+ * to a plain one. Override with NEXT_PUBLIC_API_URL when they're on different hosts.
  */
 export const API_URL =
   process.env.NEXT_PUBLIC_API_URL ??
   (typeof window !== "undefined"
-    ? `http://${window.location.hostname}:8000`
+    ? window.location.protocol === "https:"
+      ? `https://${window.location.hostname}:8443`
+      : `http://${window.location.hostname}:8000`
     : "http://localhost:8000");
 
+export type VoiceItem = {
+  conversation?: string;
+  heard?: string;
+  say?: string;
+  audio?: string | null;
+  done?: boolean;
+};
 export type Conversation = { id: string; title: string };
 export type Message = { id: string; role: "user" | "assistant"; content: string };
 
@@ -937,6 +947,42 @@ export const api = {
    * Send a message and stream the reply. Calls `onChunk` for every piece of
    * text as the model generates it, so the UI can render words live.
    */
+  /** Get her voice ready: the first use after a while takes seconds. */
+  voiceWarm: () => request<void>("/voice/warm", { method: "POST" }),
+
+  /** One thing he says in a call, and her answer as it is ready: see routers/voice.py. */
+  async *voiceTurn(
+    turn: { text?: string; audio_base64?: string; conversation_id: string },
+    signal: AbortSignal,
+  ): AsyncGenerator<VoiceItem> {
+    const res = await fetch(`${API_URL}/voice/turn`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify(turn),
+      signal,
+    });
+    if (res.status === 401) goLogIn();
+    if (!res.ok || !res.body) {
+      const detail = await res.json().then((b) => b.detail).catch(() => null);
+      throw new Error(typeof detail === "string" ? detail : `ARIA could not take the call (${res.status})`);
+    }
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let rest = "";
+    let done = false;
+    for (;;) {
+      const chunk = await reader.read();
+      const lines = (rest + (chunk.value ?? "")).split("\n");
+      rest = lines.pop()!;
+      for (const line of lines) {
+        const item = JSON.parse(line) as VoiceItem;
+        done ||= item.done === true;
+        yield item;
+      }
+      if (chunk.done) break;
+    }
+    if (!done) throw new Error("The line dropped before she finished.");
+  },
+
   async sendMessage(
     conversationId: string,
     content: string,

@@ -88,8 +88,14 @@ async def queue_trading_notification(
     *,
     idempotency_key: str,
     title: str = "Trading Notification",
+    origin: str = "trading_supervisor",
+    voice: bool = False,
 ) -> OutboundMessage | None:
-    """Queue a notification to Morice's WhatsApp with strict idempotency."""
+    """Queue a notification to Morice's WhatsApp with strict idempotency.
+
+    `origin` "owner_reply" is an answer to him: a stop cancels it, where an
+    alert is held until the stop is lifted. `voice`: said, not written.
+    """
     contact = await get_or_create_owner_contact(session)
     if not contact:
         logger.error("Cannot queue trading notification: owner WhatsApp handle not resolved")
@@ -113,7 +119,8 @@ async def queue_trading_notification(
         contact_id=contact.id,
         handle=contact.handle,
         body=body,
-        origin="trading_supervisor",
+        origin=origin,
+        voice=voice,
         action_request_id=idempotency_key,
         status="pending",
     )

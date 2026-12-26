@@ -42,6 +42,7 @@ _SPOKEN = """
 
 He is talking to you and will HEAR your answer:
 - One to three short sentences. The main point first. Offer more only if there is more.
+- His report is the exception: use briefing and bots, then tell him all that matters in under a minute, worst news first.
 - Plain words only: no lists, headings, symbols, links or emoji. Say numbers and times the way people say them.
 - Answer in the language he used: English, Kiswahili, or his mix of both.
 - What reaches you is speech recognition and has mistakes. Take the sensible meaning; if there is none, ask.
@@ -55,7 +56,7 @@ async def reply(turn: tools.Turn, model_router, history: list[ChatMessage], *, s
     `turn.read_others`: `system` or `history` carries text he did not write.
     `confirmed`: the call he was asked about and has just said yes to.
     """
-    listing = "\n".join(f"- {name} {tool.usage}" for name, tool in tools.available().items())
+    listing = "\n".join(f"- {name} {tool.usage}" for name, tool in tools.available(turn.barred).items())
     now = clock.now().astimezone(when.local_zone()).strftime("%A %d %B %Y, %H:%M")
     system = system + _TOOLS.format(listing=listing, now=now) + (_SPOKEN if spoken else "")
     messages = list(history)

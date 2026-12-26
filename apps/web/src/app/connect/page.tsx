@@ -7,6 +7,7 @@
  */
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { API_URL } from "@/lib/api";
 
@@ -18,6 +19,8 @@ type Info = {
   // works from anywhere, so it is shown as the primary option when it exists.
   tailscale_ip?: string | null;
   tailscale_url?: string | null;
+  // The secure address, once calls are switched on.
+  call_url?: string | null;
 };
 
 export default function ConnectPage() {
@@ -38,6 +41,35 @@ export default function ConnectPage() {
         Point your phone&apos;s camera at the code. Your phone must be on the
         same Wi-Fi as this PC.
       </p>
+
+      <div className="glass mb-6 rounded-xl p-5">
+        <h3 className="text-sm font-medium text-emerald-300">Call ARIA from anywhere</h3>
+        {info?.call_url ? (
+          <div className="mt-3 flex flex-wrap items-center gap-4">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={`${API_URL}/connect/qr?call=true`}
+              alt={`QR code linking to ${info.call_url}`}
+              width={140}
+              height={140}
+              className="rounded-lg bg-white p-2"
+            />
+            <div className="min-w-0 flex-1 text-xs text-zinc-400">
+              <p className="break-all font-mono text-sm text-emerald-300">{info.call_url}</p>
+              <p className="mt-2">
+                Install Tailscale on your phone, sign in with the same account as this PC, then scan this. Log in once,
+                tap the green button and talk.
+              </p>
+            </div>
+          </div>
+        ) : (
+          <p className="mt-1 text-xs text-zinc-400">
+            Not switched on yet. Run <code className="rounded bg-white/5 px-1.5 py-0.5">scripts\enable-calls.ps1</code>{" "}
+            on this PC once, then reload this page. On this PC you can already{" "}
+            <Link href="/call" className="underline">call her here</Link>.
+          </p>
+        )}
+      </div>
 
       {info?.tailscale_url && (
         <div className="glass mb-6 rounded-xl p-5">

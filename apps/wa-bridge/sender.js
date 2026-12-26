@@ -48,7 +48,9 @@
 
 import makeWASocket, {
   DisconnectReason,
+  downloadMediaMessage,
   fetchLatestBaileysVersion,
+  normalizeMessageContent,
   useMultiFileAuthState,
 } from "baileys";
 import pino from "pino";
@@ -60,8 +62,10 @@ import {
   normaliseNumber,
   parseAllowlist,
 } from "./allowlist.js";
+import { MAX_VOICE_BYTES, isStop, makeCommandDeliver, readCommand } from "./commands.js";
 import { DeliveredNotes, makeOutbound } from "./outbound.js";
 import { makeQrFallback } from "./qr-fallback.js";
+import { Spool } from "./spool.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,6 +76,7 @@ const AUTH_DIR = join(HERE, "auth-sender");
 const qrFallback = makeQrFallback(HERE, "sender");
 const POLL_MS = 3000;
 const HTTP_TIMEOUT_MS = 15000;
+const VOICE_TIMEOUT_MS = 150000;
 
 function loadConfig() {
   let file = {};
@@ -97,19 +102,6 @@ function loadConfig() {
   };
 }
 
-function extractText(message) {
-  if (!message) return "";
-  return (
-    message.conversation ||
-    message.extendedTextMessage?.text ||
-    message.imageMessage?.caption ||
-    message.videoMessage?.caption ||
-    message.documentMessage?.caption ||
-    ""
-  ).trim();
-}
-
-
 const DRY_RUN = process.argv.includes("--dry-run");
 const cfg = loadConfig();
 const log = pino({ level: "warn" });
@@ -120,9 +112,9 @@ function describeAllowlist(policy) {
   return `CLOSED, nothing will be delivered (${policy.problem})`;
 }
 
-async function post(url, body) {
+async function post(url, body, timeoutMs = HTTP_TIMEOUT_MS) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
       method: "POST",
@@ -164,6 +156,15 @@ const deliverApproved = makeOutbound({
   async type(message) {
     // Built from the validated digits, never from the raw handle.
     const jid = `${normaliseNumber(message.handle)}@s.whatsapp.net`;
+    if (message.voice) {
+      // Fetched before ARIA is asked for the last time, so a stop pressed
+      // while the sound was being made still holds the message back.
+      await currentSock?.sendPresenceUpdate("recording", jid).catch(() => {});
+      const made = await post(`${cfg.outboundUrl}/audio`, { id: message.id }, VOICE_TIMEOUT_MS);
+      if (made?.audio_base64) message.sound = made;
+      else console.warn("[sender] no voice for this one, it goes as text");
+      return;
+    }
     try {
       await currentSock.sendPresenceUpdate("composing", jid);
       const typingDelay = Math.min(3000, Math.max(800, (message.body?.length || 10) * 35));
@@ -177,7 +178,15 @@ const deliverApproved = makeOutbound({
   async send(message) {
     if (!currentSock) throw new Error("Connection Closed");
     const jid = `${normaliseNumber(message.handle)}@s.whatsapp.net`;
-    const sent = await currentSock.sendMessage(jid, { text: message.body });
+    const content = message.sound
+      ? {
+          audio: Buffer.from(message.sound.audio_base64, "base64"),
+          mimetype: "audio/ogg; codecs=opus",
+          ptt: true,
+          seconds: Math.round(message.sound.seconds),
+        }
+      : { text: message.body };
+    const sent = await currentSock.sendMessage(jid, content);
     if (sent?.key?.id) {
       sentMessageIds.add(sent.key.id);
       if (sentMessageIds.size > 2000) {
@@ -218,7 +227,11 @@ async function showNext() {
 let currentSock = null;
 let polling = false;
 const sentMessageIds = new Set();
-const handledMessageIds = new Set();
+
+// What he says to ARIA waits on disk until she has it, so nothing he asks is
+// lost while she restarts.
+const heard = new Spool(join(HERE, "spool", "commands"));
+const tellAria = makeCommandDeliver({ url: cfg.commandUrl, secret: cfg.secret });
 
 function poll() {
   if (polling) return;
@@ -255,52 +268,37 @@ async function start() {
     if (type !== "notify") return;
 
     for (const msg of messages) {
-      const msgId = msg.key?.id;
-      if (!msgId || sentMessageIds.has(msgId) || handledMessageIds.has(msgId)) {
-        continue;
-      }
-
-      const jid = msg.key?.remoteJid || "";
-      if (jid === "status@broadcast" || jid.endsWith("@g.us")) continue;
-
-      const body = extractText(msg.message);
-      if (!body) continue;
-
-      const meDigits = normaliseNumber(sock.user?.id || "");
-      const remoteDigits = normaliseNumber(jid);
-
-      // Verify the message involves Morice (allowlisted owner)
-      const isOwner =
-        remoteDigits === meDigits ||
-        (remoteDigits && checkRecipient(remoteDigits, cfg.allowlist, sock.user).ok);
-      if (!isOwner) continue;
-
-      handledMessageIds.add(msgId);
-      if (handledMessageIds.size > 2000) {
-        const first = handledMessageIds.values().next().value;
-        handledMessageIds.delete(first);
-      }
-
-      console.log(`[sender] received command from Morice: "${body.slice(0, 50)}"`);
+      if (sentMessageIds.has(msg.key?.id)) continue;
+      const said = readCommand(msg, normalizeMessageContent(msg.message), sock.user);
+      if (!said) continue;
       try {
-        const res = await post(cfg.commandUrl, {
-          handle: `${remoteDigits || meDigits}@s.whatsapp.net`,
-          body,
-          message_id: msgId,
-          name: msg.pushName || "",
-          timestamp: Number(msg.messageTimestamp) || null,
-        });
-        if (res?.status === "queued") {
-          setTimeout(() => {
-            if (currentSock) deliverApproved().catch(() => {});
-          }, 400);
+        let audio;
+        if (said.voice) {
+          const sound = await downloadMediaMessage(msg, "buffer", {}, { logger: log });
+          if (sound.length > MAX_VOICE_BYTES) {
+            console.warn("[sender] that voice note is too long for ARIA");
+            continue;
+          }
+          audio = sound.toString("base64");
         }
+        const record = {
+          handle: `${normaliseNumber(sock.user.id)}@s.whatsapp.net`,
+          body: said.text,
+          audio_base64: audio,
+          dedupeKey: said.id,
+          receivedAt: Date.now(),
+        };
+        heard.enqueue(record);
+        // A stop does not wait behind an answer she is still working on. The
+        // copy on disk is recognised as the same message later.
+        if (isStop(said.text)) tellAria(record).catch(() => {});
+        console.log(`[sender] Morice ${said.voice ? "sent a voice note" : "wrote"} to ARIA`);
+        heard.drain(tellAria).then(deliverApproved).catch(() => {});
       } catch (err) {
-        console.error(`[sender] could not forward owner command: ${err?.message || err}`);
+        console.error(`[sender] could not take in his message: ${err?.message || err}`);
       }
     }
   });
-
 
   sock.ev.on("connection.update", (update) => {
     const { connection, lastDisconnect, qr } = update;
@@ -358,6 +356,7 @@ if (DRY_RUN) {
   console.log(`  polling ${cfg.outboundUrl}`);
   console.log(`  delivery allowlist: ${describeAllowlist(cfg.allowlist)}`);
   console.log("  This process can send. The observer still cannot.\n");
+  heard.startAutoDrain(tellAria);
   start().catch((err) => {
     console.error("[sender] fatal:", err);
     process.exit(1);

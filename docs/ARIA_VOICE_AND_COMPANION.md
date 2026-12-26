@@ -2,6 +2,7 @@
 
 The companion (`apps/desktop`) is ARIA's window, tray icon and voice on one Windows PC.
 It asks the API for work; the API never connects to the PC, and the companion opens no port.
+Talking to her from a phone is in [ARIA_CALLS_AND_WHATSAPP.md](ARIA_CALLS_AND_WHATSAPP.md).
 
 ## Set up once
 

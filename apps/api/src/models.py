@@ -569,7 +569,9 @@ class OutboundMessage(Base):
     )
     handle: Mapped[str] = mapped_column(String(120), index=True)
     body: Mapped[str] = mapped_column(Text)
-    # Where it came from: autonomous | approved_draft | manual
+    # Said as a voice note. `body` is what is said; the sound is made when it is sent.
+    voice: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # Where it came from: autonomous | approved_draft | manual | trading_supervisor | owner_reply
     origin: Mapped[str] = mapped_column(String(20), default="autonomous")
     autonomous_response_id: Mapped[str | None] = mapped_column(
         String(36), nullable=True

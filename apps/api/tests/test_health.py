@@ -130,3 +130,20 @@ def test_connect_still_works_with_no_tailscale(client: TestClient, monkeypatch) 
     body = client.get("/connect").json()
     assert body["tailscale_url"] is None
     assert body["phone_url"] == "http://192.168.10.247:3000"
+
+
+def test_the_call_address_is_only_shown_when_it_is_really_served(client: TestClient, monkeypatch) -> None:
+    import json
+    from types import SimpleNamespace
+
+    from src.routers import connect as connect_module
+
+    def tailscale(stdout):
+        monkeypatch.setattr(connect_module.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=stdout))
+
+    tailscale(json.dumps({"Web": {"pc.tail1.ts.net:8443": {}, "pc.tail1.ts.net:443": {}}}).encode())
+    assert client.get("/connect").json()["call_url"] == "https://pc.tail1.ts.net/call"
+    assert client.get("/connect/qr?call=true").status_code == 200
+    tailscale(b"No serve config")
+    assert client.get("/connect").json()["call_url"] is None
+    assert client.get("/connect/qr?call=true").status_code == 503

@@ -10,10 +10,13 @@ Updated 2026-11-23 (Trading Supervisor, WhatsApp Autonomous Integration & Keep-A
 
 ## 0. Two-Way WhatsApp Chat (Interactive Bot Queries & LLM Routing)
 - **Live Inbound Listener in `sender.js`:** Listens for `messages.upsert` from Morice's linked device session (`auth-sender`), forwarding incoming messages directly to ARIA's internal API (`/whatsapp/owner-command`).
-- **Loop Prevention:** Tracks outbound message IDs and processed IDs to guarantee zero self-trigger loops.
-- **Direct Trading Diagnostic Handler:** Automatically parses queries regarding fleet status, specific bots (`gold_bot`, `copier`, `edge`), P&L, equity, and reports (`src.trading.chat.process_owner_whatsapp_message`), returning instant, verified live metrics.
-- **Conversational Intelligence:** General and conversational queries route through `get_router().resolve(TaskClass.CONVERSE)` with real-time fleet context injected.
-- **Strict Allowlist:** Responds strictly to Morice's verified WhatsApp account (`491747005782@s.whatsapp.net`).
+- **Which messages are his:** `commands.js`. His own chat arrives under his number or under a hidden `@lid` id; until 25 Dec 2026 only the number was recognised, so she almost never heard him. Forwarded messages are ignored: they are someone else's words.
+- **Loop Prevention:** ids of messages ARIA sent are skipped, and each of his messages is answered once.
+- **Nothing lost:** what he says waits in `apps/wa-bridge/spool/commands` until ARIA has answered it.
+- **Short questions about the bots** ("status", "how is goldbot") are answered from the bots' own files without a model. Everything else goes to the same assistant as the dashboard, without the tools that work his PC.
+- **Voice notes** are heard and answered as voice notes, made on this PC. See `docs/ARIA_CALLS_AND_WHATSAPP.md`, also for the call page.
+- **After a stop or pause nothing leaves, not even an answer to him.**
+- **Strict Allowlist:** Responds strictly to the WhatsApp account the sender is linked to.
 
 
 ## 1. Operational Overview
@@ -41,8 +44,7 @@ Standing policy from Morice (*"ARIA is live and can fix things if am not here"*)
 - **Keep stopped:** a button on `/trading`. A bot closed on purpose stays closed until "Allow restarts".
 - **Rate Limit:** Maximum 3 restarts per bot per rolling hour, durably counted from `AuditEvent` rows (`event == 'auto_recovery_restart'`).
 - **Safety Interlocks:**
-  - `gold_copier.lock` is **NEVER** deleted by ARIA. If present while dead, restart is blocked and an alert is sent.
-    The Copier leaves this file on disk after every run, so in practice this rule means ARIA never restarts the Copier, only reports it.
+  - `gold_copier.lock` is **NEVER** deleted or changed by ARIA. The Copier leaves the file on disk after every run, but Windows releases the lock on it when the Copier dies. Since 25 Dec 2026 Morice allows a restart when nobody holds the lock (`"leftover_lock_ok": true` in the local registry). While a running program holds it, the restart is blocked and an alert is sent. Without that setting, the file alone blocks the restart.
   - Latched bots (a halt latch in the wallet, `SAFETY_STOP`, a stop with an integrity, risk, halt or manual reason, or GoldBot's `EMERGENCY_STOP` file) are **NEVER** restarted.
 - **Code Fixes:** Any bug fixes must be written on a branch with tests. Deploying a code change to a running bot requires Morice's explicit OK on WhatsApp.
 

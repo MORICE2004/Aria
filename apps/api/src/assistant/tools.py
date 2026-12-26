@@ -43,6 +43,7 @@ class Turn:
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     read_others: bool = False
     proposal: dict | None = None         # what this turn ended by asking him
+    barred: frozenset[str] = frozenset()  # tools this way of reaching her may not use
 
 
 @dataclass(frozen=True)
@@ -209,7 +210,7 @@ def _local(moment) -> str:
     return when.describe(clock.as_utc(moment).astimezone(when.local_zone()))
 
 
-def available() -> dict[str, Tool]:
+def available(barred: frozenset[str] = frozenset()) -> dict[str, Tool]:
     listed = {
         "briefing": Tool('{"hours":24}  what happened, what ARIA did, what is waiting for him', briefing, reads_others=True),
         "whatsapp": Tool("{}  messages waiting for his reply, with drafts", whatsapp, reads_others=True),
@@ -229,7 +230,7 @@ def available() -> dict[str, Tool]:
     }
     if get_settings().web_search_enabled:
         listed["web_search"] = Tool('{"query":"..."}  search the web', web_search, reads_others=True)
-    return listed
+    return {name: tool for name, tool in listed.items() if name not in barred}
 
 
 _IN_WORDS: dict[str, Callable[..., str]] = {
@@ -249,7 +250,7 @@ def _needs_yes(turn: Turn, tool: Tool, args: dict) -> bool:
 
 def proposal(turn: Turn, name: str, args: dict) -> str | None:
     """The question to ask him instead of running this, or None to go on to `call`."""
-    tool = available().get(name)
+    tool = available(turn.barred).get(name)
     if tool is None or not _needs_yes(turn, tool, args):
         return None
     try:
@@ -262,7 +263,7 @@ def proposal(turn: Turn, name: str, args: dict) -> str | None:
 
 async def call(turn: Turn, name: str, args: dict) -> str:
     """Run one tool. Always answers: a failure is something to tell him."""
-    tool = available().get(name)
+    tool = available(turn.barred).get(name)
     if tool is None:
         return f"There is no tool called {name}."
     if _needs_yes(turn, tool, args):

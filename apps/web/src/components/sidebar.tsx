@@ -21,6 +21,7 @@ import {
   MessagesSquare,
   MonitorCog,
   PenLine,
+  Phone,
   Radio,
   Search,
   Send,
@@ -35,6 +36,7 @@ import {
 // over ARIA was the one that 404'd.
 const NAV_ITEMS: { label: string; href: string; icon: LucideIcon }[] = [
   { label: "Home", href: "/", icon: Home },
+  { label: "Call ARIA", href: "/call", icon: Phone },
   { label: "Trading", href: "/trading", icon: TrendingUp },
   { label: "Chat", href: "/chat", icon: MessageSquare },
   { label: "Computer", href: "/computer", icon: MonitorCog },

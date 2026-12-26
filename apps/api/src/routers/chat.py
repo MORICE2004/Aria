@@ -43,6 +43,14 @@ SYSTEM_PROMPT = (
 # A spoken conversation can go on all day. Only the recent part is sent.
 SPOKEN_HISTORY = 16
 
+# From WhatsApp she answers and keeps his list, but does not work his PC: a
+# message is never enough for that, not even one from his own number.
+NOT_FROM_WHATSAPP = frozenset({"use_computer", "computer_control"})
+ON_WHATSAPP = (
+    "\n\nHe is writing to you on WhatsApp. Keep it short. *Bold* takes single asterisks; no headings, tables or links. "
+    "You cannot work his PC from here; he can ask for that on the dashboard or at the PC."
+)
+
 # Commands whose answer is only ARIA's words or his own. Anything else she
 # answers herself may quote a message, a document or a web page.
 OWN_WORDS = {"stop", "pause", "resume_refused", "bots_status", "remind", "remember"}
@@ -139,7 +147,7 @@ async def send_message(
 
 async def respond(
     session: AsyncSession, conversation: Conversation, content: str, model_router, memory: MemoryService,
-    *, spoken: bool = False,
+    *, spoken: bool = False, whatsapp: bool = False,
 ) -> StreamingResponse:
     """Answer one message in a conversation. Typed or spoken, it is the same ARIA."""
     conversation_id = conversation.id
@@ -189,7 +197,7 @@ async def respond(
     # assistant can look things up itself when a question needs it.
     hits = [] if spoken else await memory.search(session, content, k=4)
     relevant = [h for h in hits if h.score >= 0.55]
-    system_prompt = SYSTEM_PROMPT
+    system_prompt = SYSTEM_PROMPT + (ON_WHATSAPP if whatsapp else "")
     if relevant:
         emit_event(
             AriaEventType.MEMORY_RETRIEVED,
@@ -215,7 +223,7 @@ async def respond(
     )
     earlier = list(result.scalars())
     confirmed = _confirmed(earlier[-1] if earlier else None, content)
-    if spoken:
+    if spoken or whatsapp:
         earlier = earlier[-SPOKEN_HISTORY:]
         while earlier and earlier[0].role != "user":
             earlier.pop(0)
@@ -241,7 +249,8 @@ async def respond(
         try:
             # Its own session: the request's may be closed while this is streaming.
             async with SessionMaker() as work:
-                turn = tools.Turn(session=work, memory=memory, read_others=heard_others)
+                turn = tools.Turn(session=work, memory=memory, read_others=heard_others,
+                                  barred=NOT_FROM_WHATSAPP if whatsapp else frozenset())
                 async for chunk in agent.reply(
                     turn, model_router, history, system=system_prompt, spoken=spoken, confirmed=confirmed,
                 ):

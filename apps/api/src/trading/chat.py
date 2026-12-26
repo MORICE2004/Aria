@@ -6,36 +6,48 @@ about his trading bots, incidents, or general executive assistant queries.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.models import AuditEvent, TradingIncident
+from src.core import clock
+from src.models import AuditEvent, Conversation, OutboundMessage, TradingIncident
 from src.trading import registry as registry_module
 from src.trading.contract import BOT_IDS
-from src.trading.ingest import Status, assess
+from src.trading.ingest import assess
 from src.trading.outbox import get_owner_handle, queue_trading_notification
 from src.trading.performance import combined
 from src.trading.reports import EAT_TZ, format_report_markdown
+from src.voice.engine import SpeechUnavailable
 
 logger = logging.getLogger(__name__)
 
 
+# One conversation, so she knows what he said five minutes ago.
+CONVERSATION_ID = "whatsapp-owner"
+BUSY_FOR = timedelta(minutes=3)      # an answer that takes longer than this was lost
+MAX_TRIES = 3
+_WANTS_VOICE = re.compile(r"\b(voice\s*note|(?:as|by|in|with|your)\s+(?:a\s+)?voice|sauti)\b", re.IGNORECASE)
+_NOT_A_QUESTION_ABOUT_BOTS = {"remind", "remember", "task", "add", "nikumbushe", "kumbuka"}
+
+
 def _is_trading_query(text: str) -> bool:
-    t = re.sub(r"[_\W]+", " ", text.lower())
-    words = set(t.split())
+    """A short question about the bots, answered from their own files without a model.
+
+    Short, because "remind me to finish the report" is not one.
+    """
+    words = re.sub(r"[_\W]+", " ", text.lower()).split()
     keywords = {
         "status", "report", "brief", "summary", "hali", "bot", "bots",
         "equity", "balance", "pnl", "return", "drawdown", "dd",
         "position", "positions", "incident", "incidents",
-        "gold", "goldbot", "copier", "edge", "restart", "recovery",
-        "kazi", "vipi", "rada", "trading"
+        "gold", "goldbot", "copier", "edge", "restart", "recovery", "trading",
     }
-    return bool(words & keywords) or any(k in text.lower() for k in ("gold_bot", "gold_copier", "multi_market_edge"))
-
+    return len(words) <= 6 and bool(keywords & set(words)) and not _NOT_A_QUESTION_ABOUT_BOTS & set(words)
 
 
 async def _generate_live_trading_brief(session: AsyncSession, text: str, now: datetime) -> str:
@@ -80,49 +92,30 @@ async def _generate_live_trading_brief(session: AsyncSession, text: str, now: da
     return format_report_markdown(readings, comb, incidents, now, title="ARIA Status Brief")
 
 
-async def _generate_conversational_reply(text: str, session: AsyncSession, now: datetime) -> str:
-    """Use ARIA's model router to answer natural language queries."""
+async def _ask_aria(session: AsyncSession, text: str, *, spoken: bool, model_router, memory) -> str:
+    """The same ARIA as on the dashboard, minus the tools that work his PC."""
+    from src.routers import chat
+
+    conversation = await session.get(Conversation, CONVERSATION_ID)
+    if conversation is None:
+        conversation = Conversation(id=CONVERSATION_ID, title="WhatsApp")
+        session.add(conversation)
+        await session.commit()
+    response = await chat.respond(session, conversation, text, model_router, memory, spoken=spoken, whatsapp=True)
+    return "".join([chunk async for chunk in response.body_iterator]).strip()
+
+
+async def _answer(session, text: str, *, spoken: bool, model_router, memory, now: datetime) -> str:
+    if not spoken and _is_trading_query(text):
+        return await _generate_live_trading_brief(session, text, now)
     try:
-        from src.llm import get_router
-        from src.llm.base import ChatMessage
-        from src.llm.router import TaskClass
-
-        router = get_router()
-        routed = router.resolve(TaskClass.CONVERSE, session)
-
-        # Build concise context of current trading state
-        reg = registry_module.load()
-        readings = {bot_id: assess(entry, now) for bot_id, entry in reg.bots.items()}
-        restartable = ", ".join(
-            b for b, e in reg.bots.items() if e.recovery is not None and e.recovery.enabled
-        ) or "none"
-        fleet_status = ", ".join(f"{b}: {r.status.value}" for b, r in readings.items())
-
-        system_prompt = (
-            "You are ARIA, Morice's personal AI executive assistant and trading supervisor. "
-            "You are chatting with Morice directly on WhatsApp. "
-            "Be concise, direct, professional yet warm, and helpful. "
-            "Match his language: if he speaks Swahili or Sheng, reply naturally in Swahili/Sheng. If English, reply in English. "
-            f"Current paper fleet state: {fleet_status}. All 3 paper bots target $300.00 combined ($100 each). "
-            f"Bots ARIA may restart when dead (max 3/hr each): {restartable}. She cannot restart any other bot; say so if asked. "
-            "Never claim to have started, stopped or changed a bot in this chat. Never touch MT5, configs, or Binance."
-        )
-
-        parts = [
-            chunk
-            async for chunk in routed.provider.stream_chat(
-                [ChatMessage(role="user", content=text)],
-                system=system_prompt,
-            )
-        ]
-        reply = "".join(parts).strip()
+        reply = await _ask_aria(session, text, spoken=spoken, model_router=model_router, memory=memory)
         if reply:
             return reply
-    except Exception as exc:
-        logger.warning("LLM conversation failed in WhatsApp chat: %s", exc)
-
-    # Fallback to direct brief
-    return await _generate_live_trading_brief(session, text, now)
+    except Exception:
+        logger.exception("Could not answer him on WhatsApp")
+        await session.rollback()
+    return "I could not think that through just now. Please ask me again in a minute."
 
 
 async def process_owner_whatsapp_message(
@@ -131,63 +124,71 @@ async def process_owner_whatsapp_message(
     handle: str,
     text: str,
     message_id: str,
-    name: str = "",
+    audio: bytes | None = None,
+    model_router=None,
+    memory=None,
+    speech=None,
     now: datetime | None = None,
 ) -> dict:
-    """Process an inbound WhatsApp text from Morice, generate a response, and queue to outbox."""
+    """Answer one thing Morice wrote or said. A voice note gets a voice note back.
+
+    Safe to repeat: the bridge sends a message again until this says it is done.
+    """
     now = now or datetime.now(timezone.utc)
     owner_handle = get_owner_handle()
 
     # Digits-only comparison to be robust against JID variations (:14@s.whatsapp.net vs @s.whatsapp.net)
     h_digits = "".join(c for c in handle if c.isdigit())
     o_digits = "".join(c for c in (owner_handle or "") if c.isdigit())
-
     if not o_digits or h_digits != o_digits:
-        logger.warning("Ignored WhatsApp message from non-owner: %s (expected %s)", handle, owner_handle)
+        logger.warning("Ignored a WhatsApp message that is not from the owner")
         return {"status": "ignored", "reason": "not_owner"}
 
-    # Idempotency check: has this message_id already been handled?
-    existing = (
-        await session.execute(
-            select(AuditEvent).where(AuditEvent.action_request_id == f"cmd_{message_id}")
-        )
-    ).scalars().first()
-
-    if existing is not None:
-        return {"status": "duplicate", "message_id": message_id}
-
-    clean_text = text.strip()
-    if not clean_text:
+    text = text.strip()
+    if not text and not audio:
         return {"status": "ignored", "reason": "empty_text"}
 
-    logger.info("Processing owner WhatsApp query (%s): %s", message_id, clean_text[:60])
+    # Hashed: a WhatsApp id can be longer than the column has room for.
+    short = hashlib.sha256(message_id.encode()).hexdigest()[:28]
+    command_key, reply_key = f"cmd_{short}", f"reply_{short}"
 
-    # Check if trading query vs general conversational query
-    if _is_trading_query(clean_text):
-        reply_text = await _generate_live_trading_brief(session, clean_text, now)
-    else:
-        reply_text = await _generate_conversational_reply(clean_text, session, now)
+    if (await session.execute(
+        select(OutboundMessage.id).where(OutboundMessage.action_request_id == reply_key)
+    )).first():
+        return {"status": "duplicate", "message_id": message_id}
 
-    # Queue response to Morice's WhatsApp
-    outbound = await queue_trading_notification(
-        session,
-        reply_text,
-        idempotency_key=f"reply_{message_id}",
-        title="WhatsApp Query Reply",
-    )
-
-    # Record durable audit event
-    session.add(
-        AuditEvent(
-            action_request_id=f"cmd_{message_id}",
-            event="owner_whatsapp_command",
-            detail=f"Query: {clean_text[:100]} | Outbound: {outbound.id if outbound else None}"[:500],
-        )
-    )
+    started = [clock.as_utc(at) for at in (await session.execute(
+        select(AuditEvent.created_at).where(
+            AuditEvent.action_request_id == command_key, AuditEvent.event == "owner_whatsapp_started")
+    )).scalars()]
+    if started and now - max(started) < BUSY_FOR:
+        return {"status": "busy"}
+    session.add(AuditEvent(action_request_id=command_key, event="owner_whatsapp_started", created_at=now,
+                           detail="voice note" if audio else "text"))
     await session.commit()
 
-    return {
-        "status": "queued",
-        "outbound_id": outbound.id if outbound else None,
-        "reply": reply_text,
-    }
+    spoken = bool(audio) or bool(_WANTS_VOICE.search(text))
+    if len(started) >= MAX_TRIES:
+        spoken, reply = False, "Something keeps failing when I try to answer your last message. Please say it another way."
+    else:
+        if audio:
+            try:
+                text = await speech.hear(audio)
+            except SpeechUnavailable as exc:
+                spoken, reply = False, f"I got your voice note but could not listen to it: {exc}. Please write it instead."
+            else:
+                reply = "" if text else "I could not make out any words in that voice note. Please say it again."
+        else:
+            reply = ""
+        if not reply:
+            reply = await _answer(session, text, spoken=spoken, model_router=model_router, memory=memory, now=now)
+
+    outbound = await queue_trading_notification(
+        session, reply, idempotency_key=reply_key, title="WhatsApp Query Reply", origin="owner_reply", voice=spoken)
+    session.add(AuditEvent(
+        action_request_id=command_key,
+        event="owner_whatsapp_command",
+        detail=f"Query: {text[:100]} | Outbound: {outbound.id if outbound else None}"[:500],
+    ))
+    await session.commit()
+    return {"status": "queued", "outbound_id": outbound.id if outbound else None, "reply": reply}

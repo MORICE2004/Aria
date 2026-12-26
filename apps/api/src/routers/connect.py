@@ -11,7 +11,9 @@ when ARIA_PASSWORD is set.
 
 import io
 import ipaddress
+import json
 import socket
+import subprocess
 
 import qrcode
 import qrcode.image.svg
@@ -33,6 +35,9 @@ class ConnectInfo(BaseModel):
     # two whenever it exists.
     tailscale_ip: str | None = None
     tailscale_url: str | None = None
+    # The https address, once scripts/enable-calls.ps1 has been run. A phone's
+    # microphone works on no other.
+    call_url: str | None = None
 
 
 def detect_lan_ip() -> str | None:
@@ -96,6 +101,18 @@ def detect_tailscale_ip() -> str | None:
     return None
 
 
+def detect_call_url() -> str | None:
+    """The secure address Tailscale serves the dashboard on, if it does."""
+    try:
+        done = subprocess.run(["tailscale", "serve", "status", "--json"], capture_output=True, timeout=4,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        served = json.loads(done.stdout or b"{}").get("Web") or {}
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    name = next((address[:-4] for address in served if address.endswith(":443")), None)
+    return f"https://{name}/call" if name else None
+
+
 @router.get("", response_model=ConnectInfo)
 def connect_info() -> ConnectInfo:
     tailscale = detect_tailscale_ip()
@@ -112,19 +129,21 @@ def connect_info() -> ConnectInfo:
         phone_url=f"http://{ip}:{WEB_PORT}" if ip else None,
         tailscale_ip=tailscale,
         tailscale_url=f"http://{tailscale}:{WEB_PORT}" if tailscale else None,
+        call_url=detect_call_url(),
     )
 
 
 @router.get("/qr")
-def connect_qr() -> Response:
+def connect_qr(call: bool = False) -> Response:
     """SVG QR code of the phone URL. Rendered locally — the address is never
     sent to a third-party QR service."""
     ip = detect_lan_ip()
-    if ip is None:
-        raise HTTPException(503, "No home-network address found")
+    url = detect_call_url() if call else (f"http://{ip}:{WEB_PORT}" if ip else None)
+    if url is None:
+        raise HTTPException(503, "Calls are not switched on" if call else "No home-network address found")
 
     qr = qrcode.QRCode(box_size=10, border=2)
-    qr.add_data(f"http://{ip}:{WEB_PORT}")
+    qr.add_data(url)
     qr.make(fit=True)
     image = qr.make_image(image_factory=qrcode.image.svg.SvgPathImage)
 

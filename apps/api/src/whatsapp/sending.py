@@ -292,7 +292,7 @@ async def claim_outbound(session: AsyncSession, limit: int = 1) -> list[dict]:
         message.claimed_at = now
         message.attempts += 1
         claimed.append(
-            {"id": message.id, "handle": message.handle, "body": message.body}
+            {"id": message.id, "handle": message.handle, "body": message.body, "voice": message.voice}
         )
     await session.commit()
     return claimed

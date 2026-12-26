@@ -40,6 +40,7 @@ from src.routers import (
     tasks,
     telegram,
     trading,
+    voice,
     webhooks,
     whatsapp,
     instagram,
@@ -246,6 +247,7 @@ def create_app() -> FastAPI:
     app.include_router(computer.router, dependencies=protected)
     app.include_router(chat.router, dependencies=protected)
     app.include_router(memory.router, dependencies=protected)
+    app.include_router(voice.router, dependencies=protected)
     app.include_router(actions.router, dependencies=protected)
     app.include_router(communication.router, dependencies=protected)
     app.include_router(jobs.router, dependencies=protected)
