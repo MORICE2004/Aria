@@ -495,3 +495,31 @@ async def test_a_hidden_process_blocks_only_when_it_could_be_the_bot(
     entry = _with_bot_pattern(_entry(tmp_path)) if bot_known else _entry(tmp_path)
     (restarted, _), _, _ = await _attempt(entry)
     assert restarted is expected
+
+
+def _copier_that_may_restart(tmp_path, lock):
+    entry = _entry(tmp_path, "gold_copier", lock=lock)
+    return replace(entry, recovery=replace(entry.recovery, leftover_lock_ok=True))
+
+
+@pytest.mark.asyncio
+async def test_a_lock_nobody_holds_does_not_block_when_the_owner_said_so(tmp_path, _no_real_processes):
+    lock = tmp_path / "gold_copier.lock"
+    lock.write_text("123")
+    (restarted, reason), _, _ = await _attempt(_copier_that_may_restart(tmp_path, lock))
+    assert restarted, reason
+    assert lock.read_text() == "123" and len(_no_real_processes) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_lock_a_running_copier_holds_still_blocks(tmp_path, _no_real_processes):
+    msvcrt = pytest.importorskip("msvcrt")
+    lock = tmp_path / "gold_copier.lock"
+    lock.write_text("123")
+    with lock.open("rb+") as held:
+        msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
+        (restarted, reason), _, _ = await _attempt(_copier_that_may_restart(tmp_path, lock))
+        held.seek(0)
+        msvcrt.locking(held.fileno(), msvcrt.LK_UNLCK, 1)
+    assert not restarted and "Lock file exists" in reason
+    assert _no_real_processes == []

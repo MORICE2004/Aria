@@ -15,7 +15,8 @@ Rules, each enforced below:
 3. At most 3 restarts per bot per hour, and none within 10 minutes of the last,
    counted from AuditEvent rows so an ARIA restart does not reset them.
 4. Only the command the owner registered for that bot.
-5. A lock file is never deleted. If one is present, ARIA alerts and stops.
+5. A lock file is never deleted. If one is present, ARIA alerts and stops,
+   unless the owner set `leftover_lock_ok` and no running program holds it.
 6. Every restart is audited before it runs, and reported to WhatsApp.
 7. Never while ARIA is paused or stopped, and that is asked again right before
    the start, because listing processes can take a minute.
@@ -74,6 +75,26 @@ def lock_file(entry: BotEntry) -> Path | None:
     if entry.bot_id != "gold_copier" or entry.status_path is None:
         return None
     return entry.status_path.parent.parent.parent / "gold_copier.lock"
+
+
+def lock_is_held(path: Path) -> bool:
+    """Whether a running program holds this lock. Anything unclear counts as yes.
+
+    The Copier locks the first byte, and Windows lets go of it when the process
+    ends however it ends. The file itself is only looked at, never changed.
+    """
+    try:
+        import msvcrt
+
+        with path.open("rb+") as file:
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+            file.seek(0)
+            msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
+    except FileNotFoundError:
+        return False
+    except (OSError, ImportError):
+        return True
+    return False
 
 
 async def is_kept_stopped(session: AsyncSession, bot_id: str) -> bool:
@@ -248,7 +269,7 @@ async def attempt_auto_recovery(
         return False, rate_reason
 
     lock = lock_file(entry)
-    if lock is not None and lock.exists():
+    if lock is not None and lock.exists() and not (plan.leftover_lock_ok and not lock_is_held(lock)):
         logger.warning("Refusing to restart %s because lock file exists at %s", bot_id, lock)
         await queue_trading_notification(
             session,

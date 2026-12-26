@@ -51,6 +51,9 @@ class RecoveryPlan:
     enabled: bool = False
     cwd: Path | None = None
     lock_path: Path | None = None
+    # The owner said a lock file nobody holds may stay where it is and not block
+    # a restart. For a bot whose lock Windows releases when it dies.
+    leftover_lock_ok: bool = False
 
 
 @dataclass(frozen=True)
@@ -111,6 +114,9 @@ def _recovery(raw: object) -> RecoveryPlan:
     enabled = raw.get("enabled", False)
     if not isinstance(enabled, bool):
         raise ValueError("'enabled' must be true or false")
+    leftover_lock_ok = raw.get("leftover_lock_ok", False)
+    if not isinstance(leftover_lock_ok, bool):
+        raise ValueError("'leftover_lock_ok' must be true or false")
     paths: dict[str, Path | None] = {}
     for key in ("cwd", "lock_path"):
         value = raw.get(key)
@@ -118,7 +124,7 @@ def _recovery(raw: object) -> RecoveryPlan:
             raise ValueError(f"'{key}' must be an absolute path")
         paths[key] = Path(value) if value else None
     return RecoveryPlan(command=command, process_patterns=patterns, bot_patterns=bot_patterns,
-                        enabled=enabled, **paths)
+                        enabled=enabled, leftover_lock_ok=leftover_lock_ok, **paths)
 
 
 def parse(data: object, *, source: Path | None = None) -> Registry:
