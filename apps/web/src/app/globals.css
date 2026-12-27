@@ -1,334 +1,103 @@
 @import "tailwindcss";
 
-/* ── ARIA TACTICAL HUD DESIGN TOKENS ─────────────────────────────────
-   Jarvis/Cybernetic tactical theme: deep space obsidian canvas (#0f131c),
-   bioluminescent cyan reactor (#00f2fe), amber warnings (#ffb952),
-   tactical brackets, telemetry grids, and multi-tier orbital core. */
+/* The look of ARIA. Every page uses Tailwind's zinc and cyan; retinting zinc and
+   tightening the corners here is what makes all of them part of one instrument.
 
+   Colour has one meaning everywhere: cyan is ready, amber is an open microphone
+   or something that needs him, red is stopped or broken. */
 @theme {
-  --color-primary: #e0fdff;
-  --color-primary-container: #00f2fe;
-  --color-primary-fixed: #6ff6ff;
-  --color-primary-fixed-dim: #00dce6;
-  --color-on-primary: #00373a;
-  --color-on-primary-container: #006a70;
-  --color-secondary: #9bcbff;
-  --color-secondary-container: #3196e6;
-  --color-secondary-fixed: #d0e4ff;
-  --color-secondary-fixed-dim: #9bcbff;
-  --color-on-secondary: #003256;
-  --color-tertiary: #fff6ef;
-  --color-tertiary-container: #ffd49d;
-  --color-tertiary-fixed: #ffddb4;
-  --color-tertiary-fixed-dim: #ffb952;
-  --color-on-tertiary: #452b00;
-  --color-background: #0f131c;
-  --color-surface: #0f131c;
-  --color-surface-dim: #0f131c;
-  --color-surface-bright: #353942;
-  --color-surface-container-lowest: #0a0e16;
-  --color-surface-container-low: #181c24;
-  --color-surface-container: #1c2028;
-  --color-surface-container-high: #262a33;
-  --color-surface-container-highest: #31353e;
-  --color-on-surface: #dfe2ee;
-  --color-on-surface-variant: #b9cacb;
-  --color-outline: #849495;
-  --color-outline-variant: #3a494b;
-  --color-error: #ffb4ab;
-  --color-error-container: #93000a;
-  --color-on-error: #690005;
+  --color-void: #050b13;
+  --color-panel: #091523;
+  --color-arc: #63e2f7;
 
-  --font-jetbrains-mono: "JetBrains Mono", monospace;
-  --font-space-grotesk: "Space Grotesk", sans-serif;
-  --font-inter: "Inter", sans-serif;
+  --color-zinc-50: #f3fafd;
+  --color-zinc-100: #e3f0f6;
+  --color-zinc-200: #cbdfe9;
+  --color-zinc-300: #adc7d4;
+  --color-zinc-400: #90aebe;
+  --color-zinc-500: #7896a8;
+  --color-zinc-600: #658395;
+  --color-zinc-700: #274152;
+  --color-zinc-800: #162a3b;
+  --color-zinc-900: #0d1b2a;
+  --color-zinc-950: #07111c;
+
+  --radius-md: 2px;
+  --radius-lg: 3px;
+  --radius-xl: 4px;
+}
+@theme inline {
+  --font-sans: var(--font-geist-sans);
+  --font-display: var(--font-chakra);
 }
 
-/* ── Custom Typography System ── */
-.font-headline-sm, .font-headline-lg, .font-headline-xl, .font-display-lg, .font-display-lg-mobile, .font-headline-xl-mobile {
-  font-family: var(--font-space-grotesk), "Space Grotesk", sans-serif;
-}
-.font-label-sm, .font-label-md, .font-label-lg {
-  font-family: var(--font-jetbrains-mono), "JetBrains Mono", monospace;
-}
-.font-body-sm, .font-body-md, .font-body-lg {
-  font-family: var(--font-inter), "Inter", sans-serif;
-}
-
-.text-label-sm {
-  font-size: 10px;
-  line-height: 14px;
-  letter-spacing: 0.12em;
-  font-weight: 600;
-}
-.text-label-md {
-  font-size: 11px;
-  line-height: 16px;
-  letter-spacing: 0.08em;
-  font-weight: 500;
-}
-.text-label-lg {
-  font-size: 13px;
-  line-height: 18px;
-  letter-spacing: 0.05em;
-  font-weight: 500;
-}
-.text-body-sm {
-  font-size: 12px;
-  line-height: 16px;
-  letter-spacing: 0.01em;
-  font-weight: 400;
-}
-.text-body-md {
-  font-size: 14px;
-  line-height: 20px;
-  letter-spacing: 0em;
-  font-weight: 400;
-}
-.text-body-lg {
-  font-size: 16px;
-  line-height: 24px;
-  letter-spacing: 0em;
-  font-weight: 400;
-}
-.text-headline-sm {
-  font-size: 22px;
-  line-height: 28px;
-  letter-spacing: 0.01em;
-  font-weight: 500;
-}
-.text-headline-lg {
-  font-size: 32px;
-  line-height: 40px;
-  letter-spacing: 0em;
-  font-weight: 600;
-}
-.text-headline-xl {
-  font-size: 40px;
-  line-height: 48px;
-  letter-spacing: -0.01em;
-  font-weight: 600;
-}
-.text-display-lg {
-  font-size: 56px;
-  line-height: 64px;
-  letter-spacing: -0.02em;
-  font-weight: 700;
-}
-
-/* ── Custom Spacing Utilities ── */
-.px-space-md {
-  padding-left: 1rem;
-  padding-right: 1rem;
-}
-.py-space-sm {
-  padding-top: 0.5rem;
-  padding-bottom: 0.5rem;
-}
-.py-space-xs {
-  padding-top: 0.25rem;
-  padding-bottom: 0.25rem;
-}
-.pt-space-md {
-  padding-top: 1rem;
-}
-.gap-space-sm {
-  gap: 0.5rem;
-}
-
-/* Material Symbols configuration */
-.material-symbols-outlined {
-  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
-  display: inline-block;
-  vertical-align: middle;
-  line-height: 1;
-}
-
-/* Tactical HUD corner brackets */
-.hud-bracket {
-  position: relative;
-}
-.hud-bracket::before {
-
-  content: "";
-  position: absolute;
-  top: -1px;
-  left: -1px;
-  width: 8px;
-  height: 8px;
-  border-top: 2px solid #00f2fe;
-  border-left: 2px solid #00f2fe;
-  pointer-events: none;
-}
-.hud-bracket::after {
-  content: "";
-  position: absolute;
-  bottom: -1px;
-  right: -1px;
-  width: 8px;
-  height: 8px;
-  border-bottom: 2px solid #00f2fe;
-  border-right: 2px solid #00f2fe;
-  pointer-events: none;
-}
-
-/* Tactical HUD background grids */
-.hud-grid-bg {
-  background-image: 
-    radial-gradient(circle at 50% 18%, rgba(0, 242, 254, 0.08) 0%, transparent 60%),
-    linear-gradient(rgba(0, 242, 254, 0.03) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(0, 242, 254, 0.03) 1px, transparent 1px);
-  background-size: 100% 100%, 20px 20px, 20px 20px;
-}
-
-.hud-grid-pattern {
-  background-size: 32px 32px;
-  background-image: 
-    linear-gradient(to right, rgba(58, 73, 75, 0.12) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(58, 73, 75, 0.12) 1px, transparent 1px);
-}
-
-/* Core keyframe animations */
-@keyframes core-pulse {
-  0%, 100% {
-    transform: scale(1);
-    box-shadow: 0 0 24px rgba(0, 242, 254, 0.35), inset 0 0 16px rgba(0, 242, 254, 0.4);
+@layer base {
+  body {
+    background: radial-gradient(90rem 50rem at 50% -10%, #0c2235 0%, transparent 70%), var(--color-void);
+    background-attachment: fixed;
   }
-  50% {
-    transform: scale(1.05);
-    box-shadow: 0 0 45px rgba(0, 242, 254, 0.65), inset 0 0 26px rgba(0, 242, 254, 0.7);
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    letter-spacing: 0.01em;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-arc);
+    outline-offset: 2px;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-zinc-700) transparent;
   }
 }
 
-@keyframes pulse-nucleus {
-  0%, 100% {
-    transform: scale(0.96);
-    filter: drop-shadow(0 0 24px rgba(0, 242, 254, 0.35)) drop-shadow(0 0 50px rgba(0, 242, 254, 0.18));
-  }
-  50% {
-    transform: scale(1.04);
-    filter: drop-shadow(0 0 42px rgba(0, 242, 254, 0.75)) drop-shadow(0 0 75px rgba(0, 242, 254, 0.4));
-  }
-}
-
-@keyframes orbit-cw {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
-
-@keyframes orbit-ccw {
-  from { transform: rotate(360deg); }
-  to { transform: rotate(0deg); }
-}
-
-@keyframes spin-clockwise {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
-
-@keyframes spin-counter {
-  from { transform: rotate(360deg); }
-  to { transform: rotate(-360deg); }
-}
-
-@keyframes ripple {
-  0% { transform: scale(0.9); opacity: 0.8; }
-  100% { transform: scale(1.6); opacity: 0; }
-}
-
-@keyframes orbit-float {
-  0%, 100% { transform: translateY(0px) scale(1); }
-  50% { transform: translateY(-4px) scale(1.03); }
-}
-
-.animate-core {
-  animation: core-pulse 4s ease-in-out infinite;
-}
-
-.animate-nucleus {
-  animation: pulse-nucleus 4.5s ease-in-out infinite;
-}
-
-.animate-orbit-cw {
-  animation: orbit-cw 24s linear infinite;
-}
-
-.animate-orbit-ccw {
-  animation: orbit-ccw 18s linear infinite;
-}
-
-.animate-spin-slow {
-  animation: spin-clockwise 24s linear infinite;
-}
-
-.animate-spin-orbit {
-  animation: spin-clockwise 20s linear infinite;
-}
-
-.animate-spin-reverse-slow {
-  animation: spin-counter 35s linear infinite;
-}
-
-.animate-spin-medium {
-  animation: spin-clockwise 14s linear infinite;
-}
-
-.animate-spin-reverse-fast {
-  animation: spin-counter 12s linear infinite;
-}
-
-.animate-ripple {
-  animation: ripple 2.2s cubic-bezier(0, 0.2, 0.8, 1) infinite;
-}
-
-.animate-float {
-  animation: orbit-float 6s ease-in-out infinite;
-}
-
-/* Glass panel fallback */
+/* A panel on any page. No blur: it costs a lot on a small graphics chip, and
+   there is nothing behind the panel to see. */
 .glass {
-  background: rgba(15, 20, 32, 0.6);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(148, 163, 184, 0.1);
+  background: linear-gradient(180deg, rgb(99 226 247 / 0.05), rgb(99 226 247 / 0.01)) var(--color-panel);
+  border: 1px solid rgb(99 226 247 / 0.14);
 }
 
-/* Smooth custom scrollbar */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(58, 73, 75, 0.7) transparent;
+/* A panel on the Home page: two cut corners, with the line following the cut. */
+.hud {
+  --cut: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+  position: relative;
+  isolation: isolate;
+  background: linear-gradient(120deg, rgb(99 226 247 / 0.55), rgb(99 226 247 / 0.16) 35%);
+  clip-path: var(--cut);
 }
-*::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
-}
-*::-webkit-scrollbar-thumb {
-  background: rgba(58, 73, 75, 0.7);
-  border-radius: 2px;
-}
-*::-webkit-scrollbar-thumb:hover {
-  background: #00f2fe;
+.hud::before {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  z-index: -1;
+  background: linear-gradient(180deg, #0c1c2c, var(--color-panel));
+  clip-path: var(--cut);
 }
 
-/* Accessibility: respect prefers-reduced-motion */
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+.arrive > * {
+  animation: arrive 0.45s ease-out backwards;
+}
+.arrive > :nth-child(2) {
+  animation-delay: 0.08s;
+}
+.arrive > :nth-child(3) {
+  animation-delay: 0.16s;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  *, ::before, ::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
+  *,
+  ::before,
+  ::after {
+    animation: none !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
-  }
-  .animate-core,
-  .animate-nucleus,
-  .animate-orbit-cw,
-  .animate-orbit-ccw,
-  .animate-spin-slow,
-  .animate-spin-orbit,
-  .animate-spin-reverse-slow,
-  .animate-spin-medium,
-  .animate-spin-reverse-fast,
-  .animate-ripple,
-  .animate-float {
-    animation: none !important;
   }
 }

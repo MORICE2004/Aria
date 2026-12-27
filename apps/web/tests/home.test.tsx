@@ -3,11 +3,15 @@
  * is doing. It once showed invented numbers and an emergency stop that only
  * changed its own colour, so these check what reaches the API.
  */
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import CommandCenter from "@/app/page";
+import { today } from "@/components/hud/core";
+import { brief, type Brief } from "@/components/hud/brief";
+import { api, type AriaLiveEvent, type TradingOverview } from "@/lib/api";
+import * as sound from "@/lib/call";
 
 vi.mock("@/lib/events", () => ({ subscribeToEvents: () => () => {} }));
 
@@ -110,5 +114,90 @@ describe("the Command Center", () => {
     render(<CommandCenter />);
     await userEvent.type(screen.getByLabelText("Message to ARIA"), "open Notepad{Enter}");
     expect(await screen.findByText(/That was not done/)).toBeInTheDocument();
+  });
+});
+
+describe("talking on the Home page", () => {
+  const close = vi.fn();
+  beforeEach(() => {
+    serve({ "GET /whatsapp/autonomy": { body: AUTONOMY }, "POST /whatsapp/emergency-stop": { body: AUTONOMY } });
+    close.mockClear();
+    vi.stubGlobal(
+      "AudioContext",
+      class {
+        sampleRate = 48000;
+        resume = async () => {};
+        close = async () => {};
+        createAnalyser = () => ({});
+      },
+    );
+    Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia: vi.fn() }, configurable: true });
+    vi.spyOn(api, "voiceWarm").mockResolvedValue(undefined);
+    vi.spyOn(sound, "openMicrophone").mockResolvedValue({ close });
+  });
+
+  it("says the microphone is on, and closes it on a second tap", async () => {
+    render(<CommandCenter />);
+    expect(sound.openMicrophone).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Talk to ARIA" }));
+    expect(await screen.findByText(/microphone is on/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Stop listening" }));
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/microphone is on/)).not.toBeInTheDocument();
+  });
+
+  it("closes the microphone by itself after a minute of quiet, and says so", async () => {
+    vi.useFakeTimers();
+    try {
+      render(<CommandCenter />);
+      fireEvent.click(screen.getByRole("button", { name: "Talk to ARIA" }));
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(screen.getByText(/microphone is on/)).toBeInTheDocument();
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(close).toHaveBeenCalled();
+      expect(screen.getByText(/closed the microphone/)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the emergency stop also ends the call", async () => {
+    render(<CommandCenter />);
+    fireEvent.click(screen.getByRole("button", { name: "Talk to ARIA" }));
+    await screen.findByText(/microphone is on/);
+    fireEvent.click(screen.getByRole("button", { name: "Emergency stop" }));
+    expect(close).toHaveBeenCalled();
+    await waitFor(() => expect(sent("POST").map((c) => c.path)).toEqual(["/whatsapp/emergency-stop"]));
+  });
+});
+
+describe("what the page says about today", () => {
+  const now = new Date("2026-12-27T14:00:00");
+  const bots = (...status: string[]) =>
+    ({ bots: status.map((s, i) => ({ bot_id: ["gold_bot", "gold_copier"][i], status: s })) }) as TradingOverview;
+  const quiet: Brief = { approvals: [], drafts: [], tasks: [], insights: [], trading: bots("LIVE", "LIVE"), pc: null };
+  const task = (due_at: string) => ({ id: due_at, title: "x", notes: "", kind: "task", status: "open", due_at, job_id: null }) as const;
+
+  it("counts what waits for him, and only what is due by tonight", () => {
+    expect(brief(quiet, now)).toEqual(["Nothing is waiting for you.", "All 2 bots are live."]);
+    const tasks = [task("2026-12-26T09:00:00"), task("2026-12-27T23:00:00"), task("2026-12-28T09:00:00")];
+    expect(brief({ ...quiet, approvals: [{}], tasks }, now)[0]).toBe("Waiting for you: 1 approval and 2 tasks due.");
+  });
+
+  it("names a bot that is not live", () => {
+    expect(brief({ ...quiet, trading: bots("LIVE", "STALE") }, now)[1]).toBe("Copier is not live.");
+  });
+
+  it("never says nothing is waiting when it could not look", () => {
+    const said = brief({ ...quiet, tasks: null, trading: null }, now).join(" ");
+    expect(said).toBe("I could not read your tasks. I could not read your bots.");
+  });
+
+  it("puts each thing she did at its own time on the dial, and leaves yesterday out", () => {
+    const event = (timestamp: string, status = "info") => ({ id: timestamp, timestamp, status }) as AriaLiveEvent;
+    const slots = today([event("2026-12-27T00:05:00"), event("2026-12-27T13:46:00"), event("2026-12-27T13:59:00", "error"), event("2026-12-26T13:50:00")], now);
+    expect(slots[0]).toEqual({ count: 1, bad: false });
+    expect(slots[55]).toEqual({ count: 2, bad: true });
+    expect(slots.reduce((n, s) => n + s.count, 0)).toBe(3);
   });
 });

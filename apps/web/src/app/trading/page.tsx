@@ -109,7 +109,7 @@ export default function TradingDashboardPage() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between sm:pr-14">
         <div>
           <div className="flex items-center gap-2">
             <span className="font-mono text-xs text-zinc-400">

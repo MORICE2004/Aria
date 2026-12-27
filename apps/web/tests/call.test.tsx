@@ -80,6 +80,7 @@ beforeEach(() => {
       sampleRate = RATE;
       resume = async () => {};
       close = async () => {};
+      createAnalyser = () => ({}); // only shows the sound
     },
   );
   Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia: vi.fn() }, configurable: true });

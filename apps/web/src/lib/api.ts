@@ -489,7 +489,22 @@ export type ComputerOverview = {
 };
 export type ComputerCommand = "pause" | "resume" | "cancel" | "approve" | "deny" | "answer";
 
+/** The PC she runs on. Null is a reading that could not be taken. */
+export type PcReadings = {
+  cpu_pct: number | null;
+  memory_pct: number | null;
+  memory_free_gb: number | null;
+  disk_pct: number | null;
+  disk_free_gb: number | null;
+  battery_pct: number | null;
+  plugged_in: boolean | null;
+  up_seconds: number | null;
+};
+export type Readiness = { ready: boolean; checks: Record<string, { ok: boolean; detail: string }> };
+
 export const api = {
+  pcReadings: () => request<PcReadings>("/system"),
+  readiness: () => request<Readiness>("/ready"),
   computer: () => request<ComputerOverview>("/computer"),
   computerStart: (objective: string, apps: string[], request_key: string) =>
     request<ComputerTask>("/computer/tasks", {

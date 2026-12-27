@@ -106,7 +106,11 @@ export class Speaker {
   private playing: AudioBufferSourceNode | null = null;
   private turn = 0;
 
-  constructor(private readonly context: AudioContext) {}
+  /** `meter` only watches the sound, so the page can show it. */
+  constructor(
+    private readonly context: AudioContext,
+    private readonly meter: AudioNode,
+  ) {}
 
   /** `began` runs when this sentence is first heard. */
   say(mp3: string, began: () => void) {
@@ -121,6 +125,7 @@ export class Speaker {
         const source = this.context.createBufferSource();
         source.buffer = buffer;
         source.connect(this.context.destination);
+        source.connect(this.meter);
         source.onended = () => done();
         this.playing = source;
         source.start();
@@ -141,7 +146,11 @@ export class Speaker {
 
 export type Microphone = { close: () => void };
 
-export async function openMicrophone(context: AudioContext, heard: (block: Float32Array) => void): Promise<Microphone> {
+export async function openMicrophone(
+  context: AudioContext,
+  heard: (block: Float32Array) => void,
+  meter: AudioNode,
+): Promise<Microphone> {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
   });
@@ -152,6 +161,7 @@ export async function openMicrophone(context: AudioContext, heard: (block: Float
     node.port.onmessage = (event: MessageEvent<Float32Array>) => heard(event.data);
     const source = context.createMediaStreamSource(stream);
     source.connect(node);
+    source.connect(meter);
     return {
       close() {
         node.port.onmessage = null;

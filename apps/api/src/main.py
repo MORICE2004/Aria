@@ -37,6 +37,7 @@ from src.routers import (
     proactive,
     research,
     style,
+    system,
     tasks,
     telegram,
     trading,
@@ -269,6 +270,7 @@ def create_app() -> FastAPI:
     app.include_router(mcp.router, dependencies=protected)
     app.include_router(browser.router, dependencies=protected)
     app.include_router(trading.router, dependencies=protected)
+    app.include_router(system.router, dependencies=protected)
     app.include_router(webhooks.router)
     app.include_router(telegram.router)
     app.include_router(instagram.router)

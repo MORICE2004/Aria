@@ -773,3 +773,11 @@ is lower risk than sending, but not zero. Use the demo number.
 See [docs/ARIA_VOICE_AND_COMPANION.md](docs/ARIA_VOICE_AND_COMPANION.md). Proven with real models, real Claude and real
 Notepad on a throwaway ARIA, and through the real speakers. Not yet proven: his own voice through the real microphone.
 The Home page was rebuilt because its stop, pause and approve buttons and most of its numbers were not real.
+
+## Home page (2026-12-27)
+
+ARIA's core is the talk button. It uses the Call page's voice (`src/lib/use-call.ts`), so hearing stays on this PC; the
+browser's own speech service is no longer used. The microphone closes after a minute of quiet.
+The core draws only real data (`components/hud/core.tsx`): today's 24 hours with what she did, one segment per system, and
+the sound on the line. Its sentence is worked out in `components/hud/brief.ts`, without a model.
+`GET /system` gives the PC's processor, memory, disk and battery. Colours for every page are set in `globals.css`.

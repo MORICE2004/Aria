@@ -1,45 +1,30 @@
-/**
- * Root layout — the persistent dashboard shell.
- * Includes tactical Google Fonts (Space Grotesk, JetBrains Mono, Inter)
- * and Material Symbols Outlined for the ARIA HUD aesthetic.
- */
+/** Root layout: the shell every page sits in. */
 import type { Metadata, Viewport } from "next";
-import { Geist } from "next/font/google";
+import { Chakra_Petch, Geist } from "next/font/google";
 import "./globals.css";
 import { NotificationBell } from "@/components/notification-bell";
 import { Shell } from "@/components/shell";
 
 const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
+const chakra = Chakra_Petch({ variable: "--font-chakra", subsets: ["latin"], weight: ["400", "500", "600"] });
 
 export const metadata: Metadata = {
-  title: "ARIA // PERSONAL AI CORE (v2.4)",
+  title: "ARIA",
   description: "Your personal AI operating system.",
   manifest: "/manifest.webmanifest",
   icons: { icon: "/icon.svg" },
 };
 
 export const viewport: Viewport = {
-  themeColor: "#05070d",
+  themeColor: "#050b13",
 };
 
 export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`dark ${geistSans.variable}`}>
-      <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="" />
-        <link
-          href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap"
-          rel="stylesheet"
-        />
-        <link
-          href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap"
-          rel="stylesheet"
-        />
-      </head>
-      <body className="min-h-screen bg-background text-on-surface scheme-dark font-sans antialiased selection:bg-cyan-400/30 selection:text-cyan-100">
+    <html lang="en" className={`dark ${geistSans.variable} ${chakra.variable}`}>
+      <body className="min-h-screen font-sans text-zinc-100 antialiased scheme-dark selection:bg-cyan-400/30">
         <Shell>{children}</Shell>
         <NotificationBell />
       </body>
